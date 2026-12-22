@@ -1116,6 +1116,9 @@ unsafe extern "system" {
     pub fn CreateFontIndirectW(lplf: *const LOGFONTW) -> HFONT;
     pub fn GetWindowRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
     pub fn AdjustWindowRect(lpRect: *mut RECT, dwStyle: u32, bMenu: BOOL) -> BOOL;
+    pub fn AdjustWindowRectExForDpi(rect: *mut RECT, style: u32, menu: BOOL, ex_style: u32, dpi: u32) -> BOOL;
+    pub fn GetDpiForWindow(hwnd: HWND) -> u32;
+    pub fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
     pub fn SetForegroundWindow(hWnd: HWND) -> BOOL;
     pub fn GetForegroundWindow() -> HWND;
     pub fn BringWindowToTop(hWnd: HWND) -> BOOL;
@@ -1177,6 +1180,7 @@ unsafe extern "system" {
     // Misc
     pub fn GetCursorPos(lpPoint: *mut POINT) -> BOOL;
     pub fn ScreenToClient(hWnd: HWND, lpPoint: *mut POINT) -> BOOL;
+    pub fn MapWindowPoints(from: HWND, to: HWND, points: *mut POINT, count: u32) -> i32;
     
     pub fn GetWindowThreadProcessId(hWnd: HWND, lpdwProcessId: *mut u32) -> u32;
     pub fn AttachThreadInput(idAttach: u32, idAttachTo: u32, fAttach: BOOL) -> BOOL;

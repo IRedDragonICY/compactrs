@@ -24,6 +24,42 @@ use crate::config::AppConfig;
 const WINDOW_CLASS_NAME: &str = "CompactRS_Class";
 const WINDOW_TITLE: &str = "CompactRS";
 
+const HEADER_HEIGHT: i32 = 50;
+const PROGRESS_HEIGHT: i32 = 32;
+const LIST_PADDING: i32 = 10;
+
+fn minimum_window_size(hwnd: HWND, ctrls: &Controls) -> SIZE {
+    let width = theme::scale(430).max(280);
+    let (_, search) = ctrls.search_panel.layout(width);
+    let (_, actions) = ctrls.action_panel.layout(width);
+    // Match the layout engine's rounding of each fixed region separately.
+    let height = [HEADER_HEIGHT, search, PROGRESS_HEIGHT, actions]
+        .into_iter().map(theme::scale).sum::<i32>()
+        + 2 * theme::scale(LIST_PADDING) + ctrls.file_list.minimum_height();
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height.max(240),
+    };
+    unsafe { AdjustWindowRectExForDpi(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0, GetDpiForWindow(hwnd)); }
+    SIZE { cx: rect.right - rect.left, cy: rect.bottom - rect.top }
+}
+
+/// Restored sizes and live scale changes must obey the same minimum as dragging.
+pub(crate) unsafe fn ensure_minimum_window_size(hwnd: HWND) {
+    let mut info: MINMAXINFO = std::mem::zeroed();
+    SendMessageW(hwnd, WM_GETMINMAXINFO, 0, &mut info as *mut _ as LPARAM);
+    let min = info.ptMinTrackSize;
+    let mut rect: RECT = std::mem::zeroed();
+    GetWindowRect(hwnd, &mut rect);
+    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+    if w < min.x || h < min.y {
+        SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, w.max(min.x), h.max(min.y),
+                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 pub unsafe fn create_main_window(instance: HINSTANCE) -> Result<HWND, String> {
     unsafe {
         // Enable dark mode for the application
@@ -83,6 +119,7 @@ pub unsafe fn create_main_window(instance: HINSTANCE) -> Result<HWND, String> {
             .icon(icon)
             .background(bg_brush)
             .build(std::ptr::null_mut())?;
+        ensure_minimum_window_size(hwnd);
 
         // Hostile Takeover: Force window to foreground
         let foreground_hwnd = crate::types::GetForegroundWindow();
@@ -263,6 +300,13 @@ impl WindowHandler for AppState {
                 },
                 WM_COMMAND => Some(self.dispatch_command(hwnd, wparam, lparam)),
                 WM_TIMER => Some(self.handle_timer(hwnd, wparam)),
+                WM_GETMINMAXINFO => {
+                    let minimum = minimum_window_size(hwnd, self.controls.as_ref()?);
+                    let track = &mut (*(lparam as *mut MINMAXINFO)).ptMinTrackSize;
+                    track.x = track.x.max(minimum.cx);
+                    track.y = track.y.max(minimum.cy);
+                    Some(0)
+                }
                 WM_SIZE => Some(self.handle_size(hwnd)),
                 WM_CLOSE => {
                     let state = self.global_state.load(std::sync::atomic::Ordering::Relaxed);
@@ -728,29 +772,31 @@ impl AppState {
                 if let Some(ctrls) = &mut self.controls {
                      use crate::ui::layout::{LayoutNode, SizePolicy::{Fixed, Flex}, AlignItems, JustifyContent};
 
+                     let (search, search_height) = ctrls.search_panel.layout(client_rect.right);
+                     let (actions, action_height) = ctrls.action_panel.layout(client_rect.right);
                      LayoutNode::col(0, 0)
                         .with_child(LayoutNode::row(10, 10)
                             .justify_content(JustifyContent::SpaceBetween)
                             .align_items(AlignItems::Center)
                             .with(ctrls.status_bar.label_hwnd(), Flex(1.0))
                             .with(ctrls.header_panel.hwnd(), Fixed(170))
-                            .with_policy(Fixed(50))
+                            .with_policy(Fixed(HEADER_HEIGHT))
                         )
-                        .with(ctrls.search_panel.panel_hwnd(), Fixed(85))
-                        .with_child(LayoutNode::col(10, 0)
+                        .with(ctrls.search_panel.panel_hwnd(), Fixed(search_height))
+                        .with_child(LayoutNode::col(LIST_PADDING, 0)
                              .with(ctrls.file_list.hwnd(), Flex(1.0))
                              .with_policy(Flex(1.0))
                         )
                         .with_child(LayoutNode::col(10, 5)
                              .with(ctrls.status_bar.progress_hwnd(), Fixed(22))
-                             .with_policy(Fixed(32))
+                             .with_policy(Fixed(PROGRESS_HEIGHT))
                         )
-                        .with(ctrls.action_panel.hwnd(), Fixed(60))
+                        .with(ctrls.action_panel.hwnd(), Fixed(action_height))
                         .apply_layout(client_rect);
                         
                      ctrls.header_panel.refresh_layout();
-                     ctrls.search_panel.refresh_layout();
-                     ctrls.action_panel.refresh_layout();
+                     search.apply_layout(crate::utils::get_client_rect(ctrls.search_panel.panel_hwnd()));
+                     actions.apply_layout(crate::utils::get_client_rect(ctrls.action_panel.hwnd()));
                      
                      ctrls.file_list.update_columns();
                 }

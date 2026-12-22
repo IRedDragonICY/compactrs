@@ -166,8 +166,9 @@ impl HeaderPanel {
         let mut rect: RECT = std::mem::zeroed();
         GetClientRect(self.hwnd_panel, &mut rect);
         
-        LayoutNode::row(0, 5)
-            .justify_content(JustifyContent::FlexEnd)
+        // Let the gaps absorb rounding differences at fractional UI scales.
+        LayoutNode::row(0, 0)
+            .justify_content(JustifyContent::SpaceBetween)
             .align_items(AlignItems::Center)
             .with(self.hwnd_watcher, Fixed(30))
             .with(self.hwnd_console, Fixed(30))

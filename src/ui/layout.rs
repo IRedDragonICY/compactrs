@@ -76,7 +76,33 @@ pub struct LayoutNode {
     pub align_content: AlignContent,
 }
 
+// The native arrow and borders follow Windows DPI, independently of the app's scale.
+pub fn combo_width(text_width: i32) -> i32 {
+    const SM_CXVSCROLL: i32 = 2;
+    let arrow = unsafe { GetSystemMetrics(SM_CXVSCROLL) };
+    text_width + ((arrow + 10) as f32 / crate::ui::theme::ui_scale()).ceil() as i32
+}
+
+// Windows determines the closed height from the font and native borders.
+pub fn combo_height(hwnd: HWND) -> i32 {
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe { GetWindowRect(hwnd, &mut rect); }
+    ((rect.bottom - rect.top + 2) as f32 / crate::ui::theme::ui_scale()).ceil() as i32
+}
+
 impl LayoutNode {
+    /// Minimum pixel width of a row of fixed controls and flexible spacers.
+    pub fn min_row_width(&self) -> i32 {
+        use crate::ui::theme::scale;
+        let widths = self.children.iter().map(|child| match child.policy {
+            SizePolicy::Fixed(width) => scale(width),
+            SizePolicy::Flex(_) => 0,
+            SizePolicy::Auto => scale(100),
+        });
+        2 * scale(self.padding) + widths.sum::<i32>()
+            + self.children.len().saturating_sub(1) as i32 * scale(self.gap)
+    }
+
     pub fn new_container(direction: Direction, padding: i32, gap: i32) -> Self {
         Self {
             hwnd: None,

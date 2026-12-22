@@ -5,6 +5,7 @@
 //! this module.
 
 use crate::types::*;
+use crate::ui::theme::scale;
 
 use super::base::Component;
 use crate::ui::state::BatchItem;
@@ -88,7 +89,7 @@ impl FileListView {
             static_class.as_ptr(),
             empty_label_text.as_ptr(),
             WS_CHILD | WS_VISIBLE | SS_CENTER,
-            0, 0, 300, 20,
+            0, 0, 0, 0,
             parent,
             std::ptr::null_mut(),
             instance,
@@ -282,6 +283,7 @@ impl FileListView {
     pub fn set_font(&self, hfont: crate::types::HFONT) {
         unsafe {
             SendMessageW(self.hwnd, WM_SETFONT, hfont as usize, 1);
+            SendMessageW(self.hwnd_empty_label, WM_SETFONT, hfont as usize, 1);
         }
     }
 
@@ -319,35 +321,39 @@ impl FileListView {
         }
     }
 
+    fn header_height(&self) -> i32 {
+        let header = unsafe { SendMessageW(self.hwnd, LVM_GETHEADER, 0, 0) as HWND };
+        crate::utils::get_client_rect(header).bottom
+    }
+
+    pub(crate) fn minimum_height(&self) -> i32 {
+        const LVM_GETITEMSPACING: u32 = LVM_FIRST + 51;
+        const SM_CYHSCROLL: i32 = 3;
+        // The small-icon spacing gives the report row height even for an empty list.
+        let spacing = unsafe { SendMessageW(self.hwnd, LVM_GETITEMSPACING, 1, 0) };
+        let row = ((spacing >> 16) & 0xffff) as i32;
+        let scrollbar = unsafe { GetSystemMetricsForDpi(SM_CYHSCROLL, GetDpiForWindow(self.hwnd)) };
+        self.header_height() + (2 * row).max(scale(22)) + scrollbar
+    }
+
     fn update_empty_label_position(&self) {
         unsafe {
-            let mut list_rect: RECT = std::mem::zeroed();
-            GetWindowRect(self.hwnd, &mut list_rect);
-            
             let parent = GetParent(self.hwnd);
             if parent.is_null() { return; }
-            
-            let mut pt_top_left = POINT { x: list_rect.left, y: list_rect.top };
-            let mut pt_bottom_right = POINT { x: list_rect.right, y: list_rect.bottom };
-            ScreenToClient(parent, &mut pt_top_left);
-            ScreenToClient(parent, &mut pt_bottom_right);
-            
-            let list_width = pt_bottom_right.x - pt_top_left.x;
-            let list_height = pt_bottom_right.y - pt_top_left.y;
-            
-            const LABEL_WIDTH: i32 = 300;
-            const LABEL_HEIGHT: i32 = 20;
-            let label_x = pt_top_left.x + (list_width - LABEL_WIDTH) / 2;
-            let label_y = pt_top_left.y + (list_height - LABEL_HEIGHT) / 2;
-            
+
+            let mut rect = crate::utils::get_client_rect(self.hwnd);
+            rect.top = self.header_height().min(rect.bottom);
+            let mut center = POINT {
+                x: rect.left + (rect.right - rect.left) / 2,
+                y: rect.top + (rect.bottom - rect.top) / 2,
+            };
+            MapWindowPoints(self.hwnd, parent, &mut center, 1);
+            let width = scale(300).min(rect.right - rect.left);
+            let height = scale(22).min(rect.bottom - rect.top);
             SetWindowPos(
-                self.hwnd_empty_label,
-                std::ptr::null_mut(),
-                label_x,
-                label_y,
-                LABEL_WIDTH,
-                LABEL_HEIGHT,
-                SWP_NOZORDER,
+                self.hwnd_empty_label, HWND_TOP,
+                center.x - width / 2, center.y - height / 2,
+                width, height, SWP_NOACTIVATE,
             );
         }
     }
@@ -395,20 +401,6 @@ impl Component for FileListView {
             );
 
             self.update_columns();
-
-            const LABEL_WIDTH: i32 = 300;
-            const LABEL_HEIGHT: i32 = 20;
-            let label_x = rect.left + (width - LABEL_WIDTH) / 2;
-            let label_y = rect.top + (height - LABEL_HEIGHT) / 2;
-            SetWindowPos(
-                self.hwnd_empty_label,
-                std::ptr::null_mut(),
-                label_x,
-                label_y,
-                LABEL_WIDTH,
-                LABEL_HEIGHT,
-                SWP_NOZORDER,
-            );
         }
     }
 

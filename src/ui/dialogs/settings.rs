@@ -451,6 +451,7 @@ impl SettingsState {
 
         let parent = GetParent(hwnd);
         if parent != std::ptr::null_mut() {
+            crate::ui::window::ensure_minimum_window_size(parent);
             let mut client_rc: RECT = std::mem::zeroed();
             GetClientRect(parent, &mut client_rc);
             let lparam_parent = ((client_rc.bottom & 0xFFFF) << 16) | (client_rc.right & 0xFFFF);
