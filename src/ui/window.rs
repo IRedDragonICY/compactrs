@@ -264,6 +264,10 @@ impl WindowHandler for AppState {
                 WM_COMMAND => Some(self.dispatch_command(hwnd, wparam, lparam)),
                 WM_TIMER => Some(self.handle_timer(hwnd, wparam)),
                 WM_SIZE => Some(self.handle_size(hwnd)),
+                crate::ui::wrappers::WM_REFRESH_COLUMNS => {
+                    self.controls.as_ref()?.file_list.update_columns();
+                    Some(0)
+                }
                 WM_CLOSE => {
                     let state = self.global_state.load(std::sync::atomic::Ordering::Relaxed);
                     if state == crate::ui::state::ProcessingState::Running as u8 {
@@ -913,10 +917,6 @@ impl AppState {
     
     unsafe fn handle_notify(&mut self, hwnd: HWND, lparam: LPARAM) -> LRESULT {
         unsafe {
-            if crate::ui::handlers::should_block_header_resize(lparam) {
-                 return 1; 
-            }
-            
             let nmhdr = &*(lparam as *const NMHDR);
             if nmhdr.idFrom == IDC_BATCH_LIST as usize {
                 if nmhdr.code == LVN_GETDISPINFOW {

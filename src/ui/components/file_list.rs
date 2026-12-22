@@ -5,17 +5,15 @@
 //! this module.
 
 use crate::types::*;
+use crate::ui::wrappers::{ListColumns, ListView};
 
 use super::base::Component;
 use crate::ui::state::BatchItem;
-use crate::utils::to_wstring;
 use crate::w;
-
-const DEFAULT_PATH_WIDTH: i32 = 250;
 
 /// Define columns: (Name, Width)
 const COLUMN_DEFS: &[(&str, i32)] = &[
-    ("Path", DEFAULT_PATH_WIDTH),
+    ("Path", 250),
     ("Current", 70),
     ("Algorithm", 70),
     ("Action", 70),
@@ -46,6 +44,7 @@ pub mod columns {
 /// A high-level facade for the Win32 Virtual ListView control used to display batch items.
 pub struct FileListView {
     hwnd: HWND,
+    columns: ListColumns,
     /// Handle to the "empty state" label overlay shown when no items are present.
     hwnd_empty_label: HWND,
 }
@@ -100,10 +99,11 @@ impl FileListView {
             SendMessageW(hwnd_empty_label, WM_SETFONT, font as usize, 1);
         }
 
-        let file_list = Self { hwnd, hwnd_empty_label };
-
-        file_list.setup_columns();
-        file_list
+        Self {
+            hwnd,
+            hwnd_empty_label,
+            columns: ListColumns::new(ListView::new(hwnd), COLUMN_DEFS),
+        }
     }}
 
     #[inline]
@@ -111,34 +111,10 @@ impl FileListView {
         self.hwnd
     }
 
-    fn setup_columns(&self) {
-        for (i, (name, width)) in COLUMN_DEFS.iter().enumerate() {
-            let name_wide = to_wstring(name);
-            let mut fmt = LVCFMT_LEFT;
-            if i == columns::START as usize {
-                fmt = LVCFMT_LEFT;
-            }
-            let col = LVCOLUMNW {
-                mask: LVCF_WIDTH | LVCF_TEXT | LVCF_FMT,
-                fmt,
-                cx: *width,
-                pszText: name_wide.as_ptr() as *mut _,
-                ..Default::default()
-            };
-            unsafe {
-                SendMessageW(
-                    self.hwnd,
-                    LVM_INSERTCOLUMNW,
-                    i as usize,
-                    &col as *const _ as isize,
-                );
-            }
-        }
-    }
-
     pub fn set_item_count(&self, count: i32) {
         unsafe {
             SendMessageW(self.hwnd, LVM_SETITEMCOUNT, count as usize, LVSICF_NOINVALIDATEALL as isize);
+            self.update_columns();
             InvalidateRect(self.hwnd, std::ptr::null_mut(), 1);
             self.update_empty_state();
         }
@@ -286,37 +262,8 @@ impl FileListView {
     }
 
     pub fn update_columns(&self) {
-        unsafe {
-             let mut occupied_width = 0;
-             let col_count = COLUMN_DEFS.len();
-             
-             for i in 1..col_count {
-                 let w = SendMessageW(self.hwnd, LVM_GETCOLUMNWIDTH, i, 0) as i32;
-                 if w > 0 {
-                     occupied_width += w;
-                 }
-             }
-
-             let mut client_rect: RECT = std::mem::zeroed();
-             GetClientRect(self.hwnd, &mut client_rect);
-             let list_inner_width = client_rect.right - client_rect.left;
-
-             let margin = 0;
-             let mut new_path_width = list_inner_width - occupied_width - margin;
-
-             if new_path_width < 100 {
-                 new_path_width = 100;
-             }
-             
-             SendMessageW(
-                 self.hwnd,
-                 LVM_SETCOLUMNWIDTH,
-                 0, 
-                 new_path_width as isize,
-             );
-
-             self.update_empty_label_position();
-        }
+        self.columns.update(ListView::new(self.hwnd));
+        self.update_empty_label_position();
     }
 
     fn update_empty_label_position(&self) {
@@ -539,11 +486,8 @@ unsafe extern "system" fn listview_subclass_proc(
     }
 
     if umsg == WM_NOTIFY {
-            let nmhdr = &*(lparam as *const NMHDR);
-
-            if nmhdr.code == HDN_BEGINTRACKW || nmhdr.code == HDN_DIVIDERDBLCLICKW {
-                return 1;
-            }
+        let nmhdr = &*(lparam as *const NMHDR);
+        ListColumns::on_header_notify(main_hwnd, nmhdr.code);
 
         if nmhdr.code == NM_CUSTOMDRAW {
             let header_hwnd = SendMessageW(hwnd, 0x101F, 0, 0) as HWND; 
