@@ -1,7 +1,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use crate::ui::builder::ControlBuilder;
 use crate::ui::framework::WindowHandler;
-use crate::ui::layout::{LayoutNode, SizePolicy, AlignItems, JustifyContent};
+use crate::ui::layout::{LayoutNode, SizePolicy, AlignItems};
 
 use crate::types::*;
 
@@ -24,8 +24,8 @@ pub unsafe fn show_shortcuts_modal(parent: HWND, is_dark: bool) {
         &mut state, 
         "CompactRS_Shortcuts", 
         SHORTCUTS_TITLE, 
-        480, 
-        400, 
+        480.max(crate::ui::theme::unscale_ceil(160)),
+        352, // 10 rows, 9 gaps and 20 units of padding on each side
         is_dark
     );
 }
@@ -85,9 +85,8 @@ impl WindowHandler for ShortcutsState {
                     .build();
                     
                 col_node.add_child(LayoutNode::row(0, 15)
-                    .justify_content(JustifyContent::Center)
-                    .with(h_key, SizePolicy::Fixed(180))
-                    .with(h_desc, SizePolicy::Fixed(200))
+                    .with(h_key, SizePolicy::Flex(10.0))
+                    .with(h_desc, SizePolicy::Flex(11.0))
                     .with_policy(SizePolicy::Fixed(24))
                 );
             }

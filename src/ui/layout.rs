@@ -80,14 +80,14 @@ pub struct LayoutNode {
 pub fn combo_width(text_width: i32) -> i32 {
     const SM_CXVSCROLL: i32 = 2;
     let arrow = unsafe { GetSystemMetrics(SM_CXVSCROLL) };
-    text_width + ((arrow + 10) as f32 / crate::ui::theme::ui_scale()).ceil() as i32
+    text_width + crate::ui::theme::unscale_ceil(arrow + 10)
 }
 
 // Windows determines the closed height from the font and native borders.
 pub fn combo_height(hwnd: HWND) -> i32 {
     let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     unsafe { GetWindowRect(hwnd, &mut rect); }
-    ((rect.bottom - rect.top + 2) as f32 / crate::ui::theme::ui_scale()).ceil() as i32
+    crate::ui::theme::unscale_ceil(rect.bottom - rect.top + 2)
 }
 
 impl LayoutNode {

@@ -98,6 +98,11 @@ pub fn scale(val: i32) -> i32 {
     (val as f32 * ui_scale()).round() as i32
 }
 
+/// Layout units needed to reserve at least this many physical pixels.
+pub fn unscale_ceil(pixels: i32) -> i32 {
+    (pixels as f32 / ui_scale()).ceil() as i32
+}
+
 /// Applies the visual theme to a specific control or window.
 pub unsafe fn apply_theme(hwnd: HWND, control_type: ControlType, is_dark: bool) {
     let (theme, sub_theme) = if is_dark {
