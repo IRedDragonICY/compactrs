@@ -1,7 +1,7 @@
 use crate::types::HWND;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, atomic::{AtomicU8, AtomicU64}};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use crate::engine::wof::{WofAlgorithm, CompressionState};
 use crate::config::AppConfig;
 use crate::ui::components::{FileListView, Component};
@@ -250,7 +250,7 @@ pub struct AppState {
     // New batch processing state
     pub batch_items: Vec<BatchItem>,
     pub filtered_items: Vec<usize>, // maps UI row to batch_items index
-    pub processing_queue: Vec<usize>, // Queue of item indices waiting for processing
+    pub processing_queue: VecDeque<u32>, // Stable batch item IDs in processing order
     
     // Search State
     pub search_state: SearchState,
@@ -308,7 +308,7 @@ impl AppState {
         Self {
             batch_items: Vec::new(),
             filtered_items: Vec::new(),
-            processing_queue: Vec::new(),
+            processing_queue: VecDeque::new(),
             search_state: SearchState::default(),
             next_item_id: 1,
             controls: None,
@@ -355,6 +355,24 @@ impl AppState {
         id
     }
     
+    pub fn can_remove_items(&self) -> bool {
+        let state = self.global_state.load(std::sync::atomic::Ordering::Relaxed);
+        matches!(ProcessingState::from_u8(state), ProcessingState::Idle | ProcessingState::Stopped)
+    }
+
+    pub fn take_queued_indices(&mut self) -> Vec<usize> {
+        let limit = self.config.max_concurrent_items as usize;
+        let mut indices = Vec::new();
+        while limit == 0 || indices.len() < limit {
+            let Some(id) = self.processing_queue.pop_front() else { break };
+            // Items are appended in ID order. Sorting only changes filtered_items.
+            if let Ok(index) = self.batch_items.binary_search_by_key(&id, |item| item.id) {
+                indices.push(index);
+            }
+        }
+        indices
+    }
+
     /// Remove a batch item by ID
     pub fn remove_batch_item(&mut self, id: u32) -> bool {
         if let Some(pos) = self.batch_items.iter().position(|item| item.id == id) {
@@ -386,6 +404,7 @@ impl AppState {
     
     /// Clear all batch items
     pub fn clear_batch(&mut self) {
+        self.processing_queue.clear();
         self.batch_items.clear();
         self.filtered_items.clear();
     }

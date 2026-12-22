@@ -568,14 +568,8 @@ impl AppState {
                      crate::ui::dialogs::append_log_entry(self.console_hwnd, entry);
                  },
                  UiMessage::Finished => {
-                     if !self.processing_queue.is_empty() {
-                         let max = self.config.max_concurrent_items as usize;
-                         let next_indices: Vec<usize> = if max > 0 && self.processing_queue.len() > max {
-                             self.processing_queue.drain(0..max).collect()
-                         } else {
-                             self.processing_queue.drain(..).collect()
-                         };
-                         
+                     let next_indices = self.take_queued_indices();
+                     if !next_indices.is_empty() {
                          handlers::start_processing_internal(self, hwnd, next_indices);
                          
                          let queued_count = self.processing_queue.len();
