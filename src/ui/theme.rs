@@ -217,6 +217,9 @@ pub unsafe fn apply_flat_listview_theme(hwnd: HWND, is_dark: bool) {
 /// Constants for header custom draw
 const CDDS_POSTPAINT: u32 = 0x00000002;
 const CDRF_NOTIFYPOSTPAINT: u32 = 0x00000010;
+const HDM_GETITEMCOUNT: u32 = 0x1200;
+const HDM_GETITEMRECT: u32 = 0x1200 + 7;
+const HDM_ORDERTOINDEX: u32 = 0x1200 + 15;
 const HDM_GETITEMW: u32 = 0x1200 + 11;
 const HDI_TEXT: u32 = 0x0002;
 const DT_FLAGS: u32 = 0x20 | 0x4 | 0x8000; // DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS
@@ -234,29 +237,33 @@ struct HDITEMW {
 pub unsafe fn handle_flat_header_customdraw(
     header_hwnd: HWND,
     nmcd: &mut NMCUSTOMDRAW,
-    is_dark: bool,
 ) -> Option<LRESULT> {
-    let bg_color = if is_dark { COLOR_LIST_BG_DARK } else { COLOR_LIST_BG_LIGHT };
-    
     if nmcd.dwDrawStage == CDDS_PREPAINT {
         return Some((CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as LRESULT);
     }
-    
+
+    // Use the list's applied palette even when CompactRS overrides the system theme.
+    const LVM_GETBKCOLOR: u32 = LVM_FIRST;
+    let bg_color = SendMessageW(GetParent(header_hwnd), LVM_GETBKCOLOR, 0, 0) as COLORREF;
+    let is_dark = bg_color == COLOR_LIST_BG_DARK;
+
     if nmcd.dwDrawStage == CDDS_POSTPAINT {
-        // Cover bottom border
-        let mut header_rect: RECT = std::mem::zeroed();
-        GetClientRect(header_hwnd, &mut header_rect);
-        
-        let bottom_rect = RECT {
-            left: header_rect.left,
-            top: header_rect.bottom - 2,
-            right: header_rect.right,
-            bottom: header_rect.bottom,
-        };
-        
+        // Windows paints the area beyond the last column after item custom draw.
+        let rect = crate::utils::get_client_rect(header_hwnd);
         let brush = CreateSolidBrush(bg_color);
-        FillRect(nmcd.hdc, &bottom_rect, brush);
-        DeleteObject(brush as *mut std::ffi::c_void);
+        let count = SendMessageW(header_hwnd, HDM_GETITEMCOUNT, 0, 0);
+        if count == 0 {
+            FillRect(nmcd.hdc, &rect, brush);
+        } else if count > 0 {
+            let index = SendMessageW(header_hwnd, HDM_ORDERTOINDEX, (count - 1) as usize, 0);
+            let mut last: RECT = std::mem::zeroed();
+            if SendMessageW(header_hwnd, HDM_GETITEMRECT, index as usize, &mut last as *mut _ as LPARAM) != 0
+                && last.right < rect.right {
+                FillRect(nmcd.hdc, &RECT { left: last.right, ..rect }, brush);
+            }
+        }
+        FillRect(nmcd.hdc, &RECT { top: rect.bottom - 2, ..rect }, brush);
+        DeleteObject(brush);
         return Some(CDRF_SKIPDEFAULT as LRESULT);
     }
     
@@ -631,17 +638,6 @@ pub unsafe fn is_system_dark_mode() -> bool {
         }
     }
     false
-}
-
-pub unsafe fn is_app_dark_mode(hwnd: HWND) -> bool {
-    use crate::ui::state::AppState;
-    use crate::ui::framework::get_window_state;
-
-    if let Some(st) = get_window_state::<AppState>(hwnd) {
-        crate::ui::theme::resolve_mode(st.theme)
-    } else {
-        is_system_dark_mode()
-    }
 }
 
 pub fn resolve_mode(theme: AppTheme) -> bool {

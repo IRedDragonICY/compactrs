@@ -521,10 +521,8 @@ unsafe extern "system" fn listview_subclass_proc(
     wparam: WPARAM,
     lparam: LPARAM,
     _uidsubclass: usize,
-    dwrefdata: usize,
+    _dwrefdata: usize,
 ) -> LRESULT { unsafe {
-    let main_hwnd = dwrefdata as HWND;
-    let is_dark = crate::ui::theme::is_app_dark_mode(main_hwnd);
 
     if crate::ui::input::handle_subclass_dispatch(hwnd, umsg, wparam) {
         return 0;
@@ -543,7 +541,7 @@ unsafe extern "system" fn listview_subclass_proc(
 
             if is_from_header {
                 let nmcd = &mut *(lparam as *mut NMCUSTOMDRAW);
-                if let Some(result) = crate::ui::theme::handle_flat_header_customdraw(header_hwnd, nmcd, is_dark) {
+                if let Some(result) = crate::ui::theme::handle_flat_header_customdraw(header_hwnd, nmcd) {
                     return result;
                 }
             } else if nmhdr.hwndFrom == hwnd {

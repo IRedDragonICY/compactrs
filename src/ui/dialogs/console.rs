@@ -174,14 +174,13 @@ impl WindowHandler for ConsoleState {
              let instance = GetModuleHandleW(std::ptr::null_mut());
              let list_cls = to_wstring("SysListView32");
              
-             // Create Virtual ListView
-             let lvs_nosortheader = 0x8000;
+             // Log entries occupy a single unlabeled column.
              let list = CreateWindowExW(
                  0,
                  list_cls.as_ptr(),
                  std::ptr::null_mut(),
                  WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | 
-                 (LVS_REPORT as u32) | (LVS_SINGLESEL as u32) | (LVS_OWNERDATA as u32) | lvs_nosortheader,
+                 LVS_REPORT | LVS_SINGLESEL | LVS_OWNERDATA | LVS_NOCOLUMNHEADER,
                  0, 0, 0, 0,
                  hwnd,
                  IDC_EDIT_CONSOLE as isize as HMENU,

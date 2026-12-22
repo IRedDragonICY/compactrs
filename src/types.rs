@@ -509,6 +509,7 @@ pub const LVS_REPORT: u32 = 0x0001;
 pub const LVS_SINGLESEL: u32 = 0x0004;
 pub const LVS_SHOWSELALWAYS: u32 = 0x0008;
 pub const LVS_OWNERDATA: u32 = 0x1000;
+pub const LVS_NOCOLUMNHEADER: u32 = 0x4000;
 pub const LVS_NOSORTHEADER: u32 = 0x8000;
 
 // ListView Extended Styles
