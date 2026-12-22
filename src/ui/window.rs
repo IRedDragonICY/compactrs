@@ -988,32 +988,7 @@ impl AppState {
                                         text = Some(st);
                                     }
                                 },
-                                10 => {
-                                    let is_complete = item.status == BatchStatus::Complete;
-                                    let global_state = ProcessingState::from_u8(self.global_state.load(std::sync::atomic::Ordering::Relaxed));
-                                    let t = if is_complete {
-                                        crate::utils::to_wstring("\u{1F441}    ▶")
-                                    } else {
-                                        match global_state {
-                                            ProcessingState::Idle | ProcessingState::Stopped => crate::utils::to_wstring("\u{1F441}    ▶"),
-                                            ProcessingState::Running => {
-                                                if item.status == BatchStatus::Processing {
-                                                    crate::utils::to_wstring("\u{1F441}    \u{23F8}   \u{23F9}")
-                                                } else {
-                                                    crate::utils::to_wstring("\u{1F441}    ▶")
-                                                }
-                                            },
-                                            ProcessingState::Paused => {
-                                                if item.status == BatchStatus::Processing || item.status == BatchStatus::Pending {
-                                                    crate::utils::to_wstring("\u{1F441}    \u{25B6}   \u{23F9}")
-                                                } else {
-                                                    crate::utils::to_wstring("\u{1F441}    ▶")
-                                                }
-                                            },
-                                        }
-                                    };
-                                    text = Some(t);
-                                },
+                                10 => text = Some(vec![0]), // Icons are drawn during custom draw.
                                 _ => {}
                             }
 
@@ -1035,7 +1010,7 @@ impl AppState {
                     return 0; // handled
                 } else if nmhdr.code == NM_CLICK || nmhdr.code == NM_DBLCLK {
                     let nmia = &*(lparam as *const NMITEMACTIVATE);
-                    handlers::on_list_click(self, hwnd, nmia.iItem, nmia.iSubItem, nmhdr.code);
+                    handlers::on_list_click(self, hwnd, nmia.iItem, nmia.iSubItem, nmhdr.code, nmia.ptAction.x);
                 } else if nmhdr.code == LVN_COLUMNCLICK {
                     handlers::on_column_click(self, lparam);
                 } else if nmhdr.code == LVN_ITEMCHANGED {
@@ -1050,7 +1025,8 @@ impl AppState {
                         let is_dark = theme::resolve_mode(self.theme);
                         let list_hwnd = ctrls.file_list.hwnd();
                         if let Some(result) = crate::ui::components::file_list::handle_listview_customdraw(
-                            list_hwnd, lparam, is_dark, &self.batch_items, &self.filtered_items
+                            list_hwnd, lparam, is_dark, &self.batch_items, &self.filtered_items,
+                            ProcessingState::from_u8(self.global_state.load(Ordering::Relaxed)),
                         ) {
                             return result;
                         }
