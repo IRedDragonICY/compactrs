@@ -432,6 +432,14 @@ impl SettingsState {
         
         EnumThreadWindows(thread_id, Some(enum_thread_wnd), &font_map as *const _ as LPARAM);
 
+        // Controls borrow these fonts until WM_SETFONT returns. Reapplying the
+        // same scale keeps the cached handles, so only retire replaced fonts.
+        if !old_global_app.is_null() && old_global_app != new_global_app {
+            DeleteObject(old_global_app);
+        }
+        if !old_global_icon.is_null() && old_global_icon != new_global_icon {
+            DeleteObject(old_global_icon);
+        }
         if old_font_bold != std::ptr::null_mut() { DeleteObject(old_font_bold as _); }
         if old_font_icon != std::ptr::null_mut() { DeleteObject(old_font_icon as _); }
 

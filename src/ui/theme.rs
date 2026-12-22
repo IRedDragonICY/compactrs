@@ -85,7 +85,11 @@ static UXTHEME_API: OnceLock<UxthemeApi> = OnceLock::new();
 // ============================================================================
 
 pub fn update_ui_scale(scale: f32) {
-    UI_SCALE.store((scale * 100.0) as u32, Ordering::Relaxed);
+    // Closing Settings reapplies the live value. Keep the handles used for font matching.
+    let percent = (scale * 100.0).round() as u32;
+    if UI_SCALE.swap(percent, Ordering::Relaxed) == percent {
+        return;
+    }
     APP_FONT_HANDLE.store(0, Ordering::Relaxed);
     ICON_FONT_HANDLE.store(0, Ordering::Relaxed);
 }
