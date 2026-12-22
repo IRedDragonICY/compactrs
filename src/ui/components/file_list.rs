@@ -471,8 +471,8 @@ pub unsafe fn handle_listview_customdraw(
         let nmlvcd = &mut *(lparam as *mut NMLVCUSTOMDRAW);
         let draw_stage = nmlvcd.nmcd.dwDrawStage;
 
-        if draw_stage == CDDS_PREPAINT {
-            return Some(CDRF_NOTIFYITEMDRAW as LRESULT);
+        if let Some(result) = crate::ui::theme::draw_list_background(&nmlvcd.nmcd, CDRF_NOTIFYITEMDRAW) {
+            return Some(result);
         }
 
         if draw_stage == CDDS_ITEMPREPAINT {

@@ -333,12 +333,7 @@ impl WindowHandler for AppState {
                 },
                 WM_SETTINGCHANGE => {
                     if self.theme == AppTheme::System {
-                         let is_dark = theme::resolve_mode(self.theme);
-                         theme::set_window_frame_theme(hwnd, is_dark);
-                         if let Some(ctrls) = &mut self.controls {
-                             ctrls.update_theme(is_dark, hwnd);
-                         }
-                         InvalidateRect(hwnd, std::ptr::null(), 1);
+                        self.apply_current_theme(hwnd);
                     }
                     None 
                 },
@@ -1156,18 +1151,24 @@ impl AppState {
     }
 
     unsafe fn handle_theme_change_request(&mut self, hwnd: HWND, wparam: WPARAM) {
+        self.theme = match wparam {
+            0 => AppTheme::System,
+            1 => AppTheme::Dark,
+            2 => AppTheme::Light,
+            _ => self.theme,
+        };
+        self.apply_current_theme(hwnd);
+    }
+
+    unsafe fn apply_current_theme(&mut self, hwnd: HWND) {
         unsafe {
-            let new_theme = match wparam {
-                0 => AppTheme::System,
-                1 => AppTheme::Dark,
-                2 => AppTheme::Light,
-                _ => self.theme,
-            };
-            self.theme = new_theme;
             let is_dark = theme::resolve_mode(self.theme);
             theme::set_window_frame_theme(hwnd, is_dark);
             if let Some(ctrls) = &mut self.controls {
                 ctrls.update_theme(is_dark, hwnd);
+            }
+            if let Some(console) = self.console_hwnd {
+                SendMessageW(console, crate::ui::dialogs::console::WM_CONSOLE_THEME, is_dark as WPARAM, 0);
             }
             InvalidateRect(hwnd, std::ptr::null(), 1);
         }

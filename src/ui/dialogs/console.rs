@@ -10,6 +10,7 @@ use crate::types::*;
 use std::collections::VecDeque;
 
 const CONSOLE_TITLE: &str = "Debug Console";
+pub(crate) const WM_CONSOLE_THEME: u32 = 0x8002;
 const IDC_EDIT_CONSOLE: i32 = 1001;
 const IDC_BTN_COPY: i32 = 1002;
 const IDC_BTN_CLEAR: i32 = 1003;
@@ -79,19 +80,7 @@ impl ConsoleState {
     unsafe fn update_theme(&self, hwnd: HWND) {
         crate::ui::theme::set_window_frame_theme(hwnd, self.is_dark);
         if let Some(list) = self.list_hwnd {
-             if self.is_dark {
-                 let dark_mode = w!("DarkMode_Explorer");
-                 SetWindowTheme(list, dark_mode.as_ptr(), std::ptr::null_mut());
-                 SendMessageW(list, LVM_SETBKCOLOR, 0, crate::ui::theme::COLOR_LIST_BG_DARK as isize);
-                 SendMessageW(list, LVM_SETTEXTBKCOLOR, 0, crate::ui::theme::COLOR_LIST_BG_DARK as isize);
-                 SendMessageW(list, LVM_SETTEXTCOLOR, 0, crate::ui::theme::COLOR_LIST_TEXT_DARK as isize);
-             } else {
-                 let explorer = w!("Explorer");
-                 SetWindowTheme(list, explorer.as_ptr(), std::ptr::null_mut());
-                 SendMessageW(list, LVM_SETBKCOLOR, 0, crate::ui::theme::COLOR_LIST_BG_LIGHT as isize);
-                 SendMessageW(list, LVM_SETTEXTBKCOLOR, 0, crate::ui::theme::COLOR_LIST_BG_LIGHT as isize);
-                 SendMessageW(list, LVM_SETTEXTCOLOR, 0, crate::ui::theme::COLOR_LIST_TEXT_LIGHT as isize);
-             }
+             crate::ui::theme::apply_flat_listview_theme(list, self.is_dark);
              InvalidateRect(list, std::ptr::null_mut(), 1);
         }
         
@@ -320,7 +309,7 @@ impl WindowHandler for ConsoleState {
                     app_state.console_hwnd = None;
                     Some(0)
                 },
-                0x8002 => {
+                WM_CONSOLE_THEME => {
                     let new_is_dark = wparam == 1;
                     self.is_dark = new_is_dark;
                     self.update_theme(hwnd);

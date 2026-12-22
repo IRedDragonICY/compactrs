@@ -175,8 +175,8 @@ pub unsafe fn apply_theme(hwnd: HWND, control_type: ControlType, is_dark: bool) 
 /// This is the centralized helper for modern Windows 11 style ListViews.
 /// Both FileListView and wrapper ListViews should use this.
 pub unsafe fn apply_flat_listview_theme(hwnd: HWND, is_dark: bool) {
-    // Enable dark mode for the window FIRST
-    allow_dark_mode_for_window(hwnd, is_dark);
+    // Keep native scrollbars themed. Only the custom-drawn header opts out.
+    apply_theme(hwnd, ControlType::List, is_dark);
     
     // Remove borders for flat look
     let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
@@ -188,11 +188,6 @@ pub unsafe fn apply_flat_listview_theme(hwnd: HWND, is_dark: bool) {
     // Force frame update
     SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, 
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
-    
-    // Use empty theme to disable visual styles that add grid lines/dividers
-    // This gives us a clean flat look without column separators
-    let empty = crate::w!("");
-    SetWindowTheme(hwnd, empty.as_ptr(), std::ptr::null());
     
     // Apply colors
     let (bg, text) = if is_dark {
@@ -209,7 +204,7 @@ pub unsafe fn apply_flat_listview_theme(hwnd: HWND, is_dark: bool) {
     let h_header = SendMessageW(hwnd, LVM_GETHEADER, 0, 0) as HWND;
     if !h_header.is_null() {
         allow_dark_mode_for_window(h_header, is_dark);
-        SetWindowTheme(h_header, empty.as_ptr(), std::ptr::null());
+        SetWindowTheme(h_header, crate::w!("").as_ptr(), std::ptr::null());
         InvalidateRect(h_header, std::ptr::null(), 1);
     }
 }
@@ -217,6 +212,7 @@ pub unsafe fn apply_flat_listview_theme(hwnd: HWND, is_dark: bool) {
 /// Constants for header custom draw
 const CDDS_POSTPAINT: u32 = 0x00000002;
 const CDRF_NOTIFYPOSTPAINT: u32 = 0x00000010;
+const LVM_GETBKCOLOR: u32 = LVM_FIRST;
 const HDM_GETITEMCOUNT: u32 = 0x1200;
 const HDM_GETITEMRECT: u32 = 0x1200 + 7;
 const HDM_ORDERTOINDEX: u32 = 0x1200 + 15;
@@ -243,7 +239,6 @@ pub unsafe fn handle_flat_header_customdraw(
     }
 
     // Use the list's applied palette even when CompactRS overrides the system theme.
-    const LVM_GETBKCOLOR: u32 = LVM_FIRST;
     let bg_color = SendMessageW(GetParent(header_hwnd), LVM_GETBKCOLOR, 0, 0) as COLORREF;
     let is_dark = bg_color == COLOR_LIST_BG_DARK;
 
@@ -302,55 +297,36 @@ pub unsafe fn handle_flat_header_customdraw(
     None
 }
 
-/// Handles NM_CUSTOMDRAW for ListView body to cover column divider lines.
-/// Call this AFTER default processing to paint over the theme's dividers.
-/// Returns Some(LRESULT) if handled (POSTPAINT), None otherwise.
-pub unsafe fn handle_listview_column_dividers(
-    listview_hwnd: HWND,
-    nmcd: &NMCUSTOMDRAW,
-    is_dark: bool,
-) -> Option<LRESULT> {
-    // Only handle POSTPAINT to draw over theme's column dividers
-    if nmcd.dwDrawStage == CDDS_POSTPAINT {
-        let bg_color = if is_dark { COLOR_LIST_BG_DARK } else { COLOR_LIST_BG_LIGHT };
-        let brush = CreateSolidBrush(bg_color);
-        
-        let h_header = SendMessageW(listview_hwnd, LVM_GETHEADER, 0, 0) as HWND;
-        if !h_header.is_null() {
-            let col_count = SendMessageW(h_header, 0x1200, 0, 0) as i32; // HDM_GETITEMCOUNT
-            
-            // Get ListView client rect
-            let mut lv_rect: RECT = std::mem::zeroed();
-            GetClientRect(listview_hwnd, &mut lv_rect);
-            
-            // Get header height to know where ListView body starts
-            let mut header_rect: RECT = std::mem::zeroed();
-            GetWindowRect(h_header, &mut header_rect);
-            let header_height = header_rect.bottom - header_rect.top;
-            
-            // Draw vertical bars at each column boundary to cover dividers
-            let mut x_pos = 0i32;
-            for col in 0..col_count {
-                // Get column width using LVM_GETCOLUMNWIDTH
-                let col_width = SendMessageW(listview_hwnd, 0x101D, col as usize, 0) as i32;
-                x_pos += col_width;
-                
-                // Draw a 2-pixel wide bar at the column boundary
-                let divider_rect = RECT {
-                    left: x_pos - 1,
-                    top: header_height,
-                    right: x_pos + 1,
-                    bottom: lv_rect.bottom,
-                };
-                FillRect(nmcd.hdc, &divider_rect, brush);
-            }
-        }
-        
-        DeleteObject(brush as *mut std::ffi::c_void);
-        return Some(0);
+/// Explorer extends column lines through the unused list area. Clear only
+/// the space below the rows so native selection and focus drawing stay intact.
+pub(crate) unsafe fn draw_list_background(draw: &NMCUSTOMDRAW, prepaint_flags: u32) -> Option<LRESULT> {
+    if draw.dwDrawStage == CDDS_PREPAINT {
+        return Some((prepaint_flags | CDRF_NOTIFYPOSTPAINT) as LRESULT);
     }
-    
-    None
+    if draw.dwDrawStage != CDDS_POSTPAINT {
+        return None;
+    }
+
+    let list = draw.hdr.hwndFrom;
+    let count = SendMessageW(list, LVM_GETITEMCOUNT, 0, 0);
+    let mut area = crate::utils::get_client_rect(list);
+    if count > 0 {
+        const LVM_GETITEMRECT: u32 = LVM_FIRST + 14;
+        let mut last: RECT = std::mem::zeroed(); // LVIR_BOUNDS
+        if SendMessageW(list, LVM_GETITEMRECT, (count - 1) as usize, &mut last as *mut _ as LPARAM) == 0 {
+            return Some(0);
+        }
+        area.top = last.bottom;
+    } else {
+        let header = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
+        area.top = crate::utils::get_client_rect(header).bottom;
+    }
+    if area.top < area.bottom {
+        let brush = CreateSolidBrush(SendMessageW(list, LVM_GETBKCOLOR, 0, 0) as COLORREF);
+        FillRect(draw.hdc, &area, brush);
+        DeleteObject(brush);
+    }
+    Some(0)
 }
 
 /// Recursively applies theme to child controls.

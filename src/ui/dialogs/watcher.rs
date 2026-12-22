@@ -144,7 +144,9 @@ impl WindowHandler for WatcherState {
                     }
                     
                     let nmhdr = lparam as *const NMHDR;
-                    if (*nmhdr).code == NM_DBLCLK {
+                    if (*nmhdr).code == NM_CUSTOMDRAW && (*nmhdr).idFrom == IDC_LIST_WATCHERS as usize {
+                        return crate::ui::theme::draw_list_background(&*(lparam as *const NMCUSTOMDRAW), 0);
+                    } else if (*nmhdr).code == NM_DBLCLK {
                         let nmitem = lparam as *const NMITEMACTIVATE;
                         if (*nmitem).iItem >= 0 {
                             show_watcher_add_modal(hwnd, self.tasks.clone(), self.is_dark, Some((*nmitem).iItem as usize));
