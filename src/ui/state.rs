@@ -5,6 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use crate::engine::wof::{WofAlgorithm, CompressionState};
 use crate::config::AppConfig;
 use crate::ui::components::{FileListView, Component};
+use crate::ui::components::file_list::FileSelection;
 use crate::engine::worker::scan_path_streaming;
 use crate::utils::to_wstring;
 use crate::logger::LogEntry;
@@ -250,6 +251,7 @@ pub struct AppState {
     // New batch processing state
     pub batch_items: Vec<BatchItem>,
     pub filtered_items: Vec<usize>, // maps UI row to batch_items index
+    pub(crate) restoring_selection: bool,
     pub processing_queue: VecDeque<u32>, // Stable batch item IDs in processing order
     
     // Search State
@@ -308,6 +310,7 @@ impl AppState {
         Self {
             batch_items: Vec::new(),
             filtered_items: Vec::new(),
+            restoring_selection: false,
             processing_queue: VecDeque::new(),
             search_state: SearchState::default(),
             next_item_id: 1,
@@ -360,13 +363,23 @@ impl AppState {
         matches!(ProcessingState::from_u8(state), ProcessingState::Idle | ProcessingState::Stopped)
     }
 
+    // Items are appended in ID order. Sorting only changes filtered_items.
+    pub(crate) fn batch_index_by_id(&self, id: u32) -> Option<usize> {
+        self.batch_items.binary_search_by_key(&id, |item| item.id).ok()
+    }
+
+    pub(crate) fn take_ipc_indices(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.pending_ipc_ids).into_iter()
+            .filter_map(|id| self.batch_index_by_id(id))
+            .collect()
+    }
+
     pub fn take_queued_indices(&mut self) -> Vec<usize> {
         let limit = self.config.max_concurrent_items as usize;
         let mut indices = Vec::new();
         while limit == 0 || indices.len() < limit {
             let Some(id) = self.processing_queue.pop_front() else { break };
-            // Items are appended in ID order. Sorting only changes filtered_items.
-            if let Ok(index) = self.batch_items.binary_search_by_key(&id, |item| item.id) {
+            if let Some(index) = self.batch_index_by_id(id) {
                 indices.push(index);
             }
         }
@@ -456,7 +469,41 @@ impl AppState {
         });
     }
 
+    fn file_selection(&self) -> FileSelection {
+        let Some(ctrls) = &self.controls else { return FileSelection::default() };
+        ctrls.file_list.capture_selection(|row| {
+            let index = *self.filtered_items.get(row)?;
+            Some(self.batch_items.get(index)?.id)
+        })
+    }
+
+    fn restore_file_selection(&mut self, selection: FileSelection) {
+        if let Some(ctrls) = &self.controls {
+            // Setting native state sends synchronous change notifications for each row.
+            self.restoring_selection = true;
+            let ids = self.filtered_items.iter().map(|&index| self.batch_items[index].id);
+            ctrls.file_list.restore_selection(selection, ids);
+            self.restoring_selection = false;
+            unsafe { crate::ui::handlers::update_process_button_state(self); }
+        }
+    }
+
+    pub(crate) unsafe fn remove_selected_items(&mut self) {
+        if !self.can_remove_items() { return; }
+        // Capture before retain shifts the batch indices used by the old mapping.
+        let selection = self.file_selection();
+        if selection.selected.is_empty() { return; }
+        self.batch_items.retain(|item| !selection.selected.contains(&item.id));
+        unsafe { self.rebuild_file_list(selection); }
+    }
+
     pub fn sort_filtered_items(&mut self) {
+        let selection = self.file_selection();
+        self.sort_rows();
+        self.restore_file_selection(selection);
+    }
+
+    fn sort_rows(&mut self) {
         if self.sort_column < 0 { return; }
         let sort_col = self.sort_column;
         let asc = self.sort_ascending;
@@ -497,6 +544,11 @@ impl AppState {
     }
 
     pub unsafe fn refresh_file_list(&mut self) {
+        let selection = self.file_selection();
+        unsafe { self.rebuild_file_list(selection); }
+    }
+
+    unsafe fn rebuild_file_list(&mut self, selection: FileSelection) {
         self.filtered_items.clear();
 
         // Extract required search state components without maintaining a strict reference 
@@ -588,7 +640,7 @@ impl AppState {
             && size_filter == 0
             && !self.search_state.use_regex;
 
-        self.sort_filtered_items();
+        self.sort_rows();
         
         if let Some(ctrls) = &self.controls {
             let current_count = self.filtered_items.len();
@@ -618,5 +670,6 @@ impl AppState {
             
             crate::ui::wrappers::Label::new(ctrls.search_panel.results_hwnd()).set_text_w(&msg);
         }
+        self.restore_file_selection(selection);
     }
 }

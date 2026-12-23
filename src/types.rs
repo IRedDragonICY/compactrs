@@ -297,6 +297,7 @@ pub const CDDS_SUBITEM: u32 = 0x00020000;
 // ListView Messages & Structs
 pub const LVM_DELETECOLUMN: u32 = 0x101C;
 pub const LVM_GETSELECTIONMARK: u32 = 0x1042;
+pub const LVM_SETSELECTIONMARK: u32 = 0x1043;
 
 // ListView Flags
 pub const LVCF_FMT: u32 = 0x0001;
@@ -517,6 +518,7 @@ pub const LVS_EX_DOUBLEBUFFER: u32 = 0x00010000;
 
 // ListView Messages
 pub const LVM_GETITEMSTATE: u32 = 0x102C;
+pub const LVIS_FOCUSED: u32 = 0x0001;
 pub const LVIS_SELECTED: u32 = 0x0002;
 
 #[repr(C)]
@@ -570,9 +572,11 @@ pub const LVM_FINDITEMW: u32 = LVM_FIRST + 83;
 pub const LVM_ENSUREVISIBLE: u32 = LVM_FIRST + 19;
 pub const LVM_GETSUBITEMRECT: u32 = LVM_FIRST + 56;
 pub const LVM_SETITEMCOUNT: u32 = LVM_FIRST + 47;
+pub const LVM_GETSELECTEDCOUNT: u32 = LVM_FIRST + 50;
 pub const LVM_REDRAWITEMS: u32 = LVM_FIRST + 21;
 pub const LVSICF_NOINVALIDATEALL: u32 = 0x00000001;
 
+pub const LVNI_FOCUSED: u32 = 0x0001;
 pub const LVNI_SELECTED: u32 = 0x0002;
 pub const LVFI_PARAM: u32 = 0x0001;
 pub const LVIR_BOUNDS: u32 = 0;
@@ -663,6 +667,7 @@ pub const NM_CUSTOMDRAW: u32 = 0xFFFFFFF4; // -12
 
 pub const LVN_FIRST: u32 = (-100i32) as u32; 
 pub const LVN_ITEMCHANGED: u32 = ((-100i32) - 1) as u32;
+pub const LVN_ODSTATECHANGED: u32 = LVN_FIRST - 15;
 pub const LVN_KEYDOWN: u32 = ((-100i32) - 55) as u32;
 pub const LVN_COLUMNCLICK: u32 = ((-100i32) - 8) as u32;
 pub const LVN_GETDISPINFOW: u32 = ((-100i32) - 77) as u32;

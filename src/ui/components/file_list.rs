@@ -10,6 +10,7 @@ use super::base::Component;
 use crate::ui::state::BatchItem;
 use crate::utils::to_wstring;
 use crate::w;
+use std::collections::HashSet;
 
 const DEFAULT_PATH_WIDTH: i32 = 250;
 
@@ -41,6 +42,14 @@ pub mod columns {
     pub const PROGRESS: i32 = 8;
     pub const STATUS: i32 = 9;
     pub const START: i32 = 10;
+}
+
+/// Owner-data lists track rows. Save item IDs before the row mapping changes.
+#[derive(Default)]
+pub(crate) struct FileSelection {
+    pub selected: HashSet<u32>,
+    focused: Option<u32>,
+    anchor: Option<u32>,
 }
 
 /// A high-level facade for the Win32 Virtual ListView control used to display batch items.
@@ -204,7 +213,7 @@ impl FileListView {
     }
 
     pub fn get_selection_count(&self) -> usize {
-        self.get_selected_indices().len()
+        unsafe { SendMessageW(self.hwnd, LVM_GETSELECTEDCOUNT, 0, 0) as usize }
     }
 
     pub fn get_item_count(&self) -> i32 {
@@ -212,15 +221,15 @@ impl FileListView {
     }
 
     pub fn deselect_all(&self) {
-        let selected = self.get_selected_indices();
-        for idx in selected {
-            self.set_selected(idx as i32, false);
-        }
+        self.set_selected(-1, false);
     }
 
     pub fn set_selected(&self, index: i32, selected: bool) {
         let state = if selected { LVIS_SELECTED } else { 0 };
-        let mask = LVIS_SELECTED;
+        self.set_item_state(index, state, LVIS_SELECTED);
+    }
+
+    fn set_item_state(&self, index: i32, state: u32, mask: u32) {
         let mut item = LVITEMW {
             state,
             stateMask: mask,
@@ -229,6 +238,37 @@ impl FileListView {
         unsafe {
             SendMessageW(self.hwnd, LVM_SETITEMSTATE, index as usize, &mut item as *mut _ as isize);
         }
+    }
+
+    pub(crate) fn capture_selection(&self, id_at: impl Fn(usize) -> Option<u32>) -> FileSelection {
+        unsafe {
+            let focus = SendMessageW(self.hwnd, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as LPARAM);
+            let mark = SendMessageW(self.hwnd, LVM_GETSELECTIONMARK, 0, 0);
+            FileSelection {
+                selected: self.get_selected_indices().into_iter().filter_map(&id_at).collect(),
+                focused: id_at(focus as usize),
+                anchor: id_at(mark as usize),
+            }
+        }
+    }
+
+    pub(crate) fn restore_selection(&self, saved: FileSelection, ids: impl Iterator<Item = u32>) {
+        if saved.selected.is_empty() && saved.focused.is_none() && saved.anchor.is_none() {
+            return;
+        }
+        // Clear stale row state even when all selected items disappeared.
+        self.set_item_state(-1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+        let mut mark = -1;
+        for (row, id) in ids.enumerate() {
+            let mut state = 0;
+            if saved.selected.contains(&id) { state |= LVIS_SELECTED; }
+            if saved.focused == Some(id) { state |= LVIS_FOCUSED; }
+            if saved.anchor == Some(id) { mark = row as LPARAM; }
+            if state != 0 {
+                self.set_item_state(row as i32, state, state);
+            }
+        }
+        unsafe { SendMessageW(self.hwnd, LVM_SETSELECTIONMARK, 0, mark); }
     }
 
     pub fn set_sort_indicator(&self, column_index: i32, ascending: bool) {
@@ -578,3 +618,46 @@ unsafe extern "system" fn listview_subclass_proc(
 
     DefSubclassProc(hwnd, umsg, wparam, lparam)
 }}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn virtual_list_restores_selection_focus_and_anchor_by_id() {
+        use std::ptr::null_mut;
+        unsafe {
+            let controls = INITCOMMONCONTROLSEX {
+                dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+                dwICC: ICC_WIN95_CLASSES,
+            };
+            assert_ne!(InitCommonControlsEx(&controls), 0);
+            let parent = CreateWindowExW(
+                0, w!("Static").as_ptr(), std::ptr::null(), WS_OVERLAPPEDWINDOW,
+                0, 0, 640, 480, null_mut(), null_mut(), GetModuleHandleW(std::ptr::null()), null_mut(),
+            );
+            assert!(!parent.is_null());
+            let list = FileListView::new(parent, 0, 0, 600, 300, 1);
+            assert!(!list.hwnd().is_null());
+            list.set_item_count(3);
+            list.set_selected(0, true);
+            list.set_selected(2, true);
+            list.set_item_state(2, LVIS_FOCUSED, LVIS_FOCUSED);
+            SendMessageW(list.hwnd(), LVM_SETSELECTIONMARK, 0, 0);
+
+            let capture = |ids: &[u32]| list.capture_selection(|row| ids.get(row).copied());
+            let saved = capture(&[10, 20, 30]);
+            list.restore_selection(saved, [30, 10, 20].into_iter());
+            assert_eq!(list.get_selected_indices(), [0, 1]);
+            let saved = capture(&[30, 10, 20]);
+            assert_eq!((saved.focused, saved.anchor), (Some(30), Some(10)));
+
+            list.set_item_count(2);
+            list.restore_selection(saved, [20, 30].into_iter());
+            assert_eq!(list.get_selected_indices(), [1]);
+            let saved = capture(&[20, 30]);
+            assert_eq!((saved.focused, saved.anchor), (Some(30), None));
+            DestroyWindow(parent);
+        }
+    }
+}

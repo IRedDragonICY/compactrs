@@ -514,7 +514,6 @@ impl AppState {
                              }
                          }
                      }
-                     self.pending_ipc_ids.clear();
                 }
                 SendMessageW(hwnd, WM_COMMAND, IDC_BTN_PROCESS_ALL as usize, 1);
                 return 0;
@@ -1032,8 +1031,10 @@ impl AppState {
                     handlers::on_list_click(self, hwnd, nmia.iItem, nmia.iSubItem, nmhdr.code);
                 } else if nmhdr.code == LVN_COLUMNCLICK {
                     handlers::on_column_click(self, lparam);
-                } else if nmhdr.code == LVN_ITEMCHANGED {
-                   handlers::update_process_button_state(self);
+                } else if matches!(nmhdr.code, LVN_ITEMCHANGED | LVN_ODSTATECHANGED) {
+                    if !self.restoring_selection {
+                        handlers::update_process_button_state(self);
+                    }
                 } else if nmhdr.code == NM_RCLICK {
                      let nmia = &*(lparam as *const NMITEMACTIVATE);
                      if handlers::on_list_rclick(self, hwnd, nmia.iItem, nmia.iSubItem) {
