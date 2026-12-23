@@ -20,6 +20,8 @@ use crate::utils::{to_wstring, u64_to_wstring, concat_wstrings};
 use crate::w;
 use crate::ui::framework::{WindowHandler, WindowBuilder, WindowAlignment, load_app_icon};
 use crate::config::AppConfig;
+use crate::ui::{placement, viewport};
+use crate::ui::layout::LayoutNode;
 
 const WINDOW_CLASS_NAME: &str = "CompactRS_Class";
 const WINDOW_TITLE: &str = "CompactRS";
@@ -28,36 +30,23 @@ const HEADER_HEIGHT: i32 = 50;
 const PROGRESS_HEIGHT: i32 = 32;
 const LIST_PADDING: i32 = 10;
 
-fn minimum_window_size(hwnd: HWND, ctrls: &Controls) -> SIZE {
-    let width = theme::scale(430).max(280);
-    let (_, search) = ctrls.search_panel.layout(width);
-    let (_, actions) = ctrls.action_panel.layout(width);
-    // Match the layout engine's rounding of each fixed region separately.
-    let height = [HEADER_HEIGHT, search, PROGRESS_HEIGHT, actions]
-        .into_iter().map(theme::scale).sum::<i32>()
-        + 2 * theme::scale(LIST_PADDING) + ctrls.file_list.minimum_height();
-    let mut rect = RECT {
-        left: 0,
-        top: 0,
-        right: width,
-        bottom: height.max(240),
-    };
-    unsafe { AdjustWindowRectExForDpi(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0, GetDpiForWindow(hwnd)); }
-    SIZE { cx: rect.right - rect.left, cy: rect.bottom - rect.top }
+struct PanelLayout {
+    minimum: SIZE,
+    search: (LayoutNode, i32),
+    actions: (LayoutNode, i32),
 }
 
-/// Restored sizes and live scale changes must obey the same minimum as dragging.
-pub(crate) unsafe fn ensure_minimum_window_size(hwnd: HWND) {
-    let mut info: MINMAXINFO = std::mem::zeroed();
-    SendMessageW(hwnd, WM_GETMINMAXINFO, 0, &mut info as *mut _ as LPARAM);
-    let min = info.ptMinTrackSize;
-    let mut rect: RECT = std::mem::zeroed();
-    GetWindowRect(hwnd, &mut rect);
-    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-    if w < min.x || h < min.y {
-        SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, w.max(min.x), h.max(min.y),
-                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    }
+fn measure_panels(ctrls: &Controls, width: i32) -> PanelLayout {
+    let min_width = theme::scale(430).max(280);
+    let width = width.max(min_width);
+    let search = ctrls.search_panel.layout(width);
+    let actions = ctrls.action_panel.layout(width);
+    // Match the layout engine's rounding of each fixed region separately.
+    let height = [HEADER_HEIGHT, search.1, PROGRESS_HEIGHT, actions.1]
+        .into_iter().map(theme::scale).sum::<i32>()
+        + 2 * theme::scale(LIST_PADDING) + ctrls.file_list.minimum_height();
+    let minimum = SIZE { cx: min_width, cy: height.max(240) };
+    PanelLayout { minimum, search, actions }
 }
 
 pub unsafe fn create_main_window(instance: HINSTANCE) -> Result<HWND, String> {
@@ -87,7 +76,7 @@ pub unsafe fn create_main_window(instance: HINSTANCE) -> Result<HWND, String> {
         }
         
         let config = AppConfig::load();
-        let (win_x, win_y) = if config.window_x < 0 || config.window_y < 0 {
+        let (win_x, win_y) = if (config.window_x, config.window_y) == (-1, -1) {
             (CW_USEDEFAULT, CW_USEDEFAULT)
         } else {
             (config.window_x, config.window_y)
@@ -119,7 +108,6 @@ pub unsafe fn create_main_window(instance: HINSTANCE) -> Result<HWND, String> {
             .icon(icon)
             .background(bg_brush)
             .build(std::ptr::null_mut())?;
-        ensure_minimum_window_size(hwnd);
 
         // Hostile Takeover: Force window to foreground
         let foreground_hwnd = crate::types::GetForegroundWindow();
@@ -242,6 +230,7 @@ impl WindowHandler for AppState {
             }
             
             self.handle_startup_items(hwnd);
+            self.remember_normal_bounds(hwnd);
 
             crate::logger::init_logger(self.tx.clone());
             if self.config.log_enabled {
@@ -301,13 +290,30 @@ impl WindowHandler for AppState {
                 WM_COMMAND => Some(self.dispatch_command(hwnd, wparam, lparam)),
                 WM_TIMER => Some(self.handle_timer(hwnd, wparam)),
                 WM_GETMINMAXINFO => {
-                    let minimum = minimum_window_size(hwnd, self.controls.as_ref()?);
+                    let client = measure_panels(self.controls.as_ref()?, 0).minimum;
+                    let area = placement::work_for_window(hwnd);
+                    let minimum = placement::outer_size(client, WS_OVERLAPPEDWINDOW, GetDpiForWindow(hwnd), area);
+                    let work = placement::size(area);
                     let track = &mut (*(lparam as *mut MINMAXINFO)).ptMinTrackSize;
-                    track.x = track.x.max(minimum.cx);
-                    track.y = track.y.max(minimum.cy);
+                    track.x = track.x.max(minimum.cx).min(work.cx);
+                    track.y = track.y.max(minimum.cy).min(work.cy);
                     Some(0)
                 }
-                WM_SIZE => Some(self.handle_size(hwnd)),
+                WM_SIZE => {
+                    if !placement::normal(hwnd) {
+                        self.fit_on_restore = true;
+                    } else if std::mem::take(&mut self.fit_on_restore) {
+                        // The minimum or monitor may have changed while maximized.
+                        placement::refit(hwnd, None);
+                    }
+                    if placement::IsIconic(hwnd) != 0 { return Some(0); }
+                    self.remember_normal_bounds(hwnd);
+                    Some(self.handle_size(hwnd))
+                }
+                WM_MOVE => {
+                    self.remember_normal_bounds(hwnd);
+                    None
+                }
                 WM_CLOSE => {
                     let state = self.global_state.load(std::sync::atomic::Ordering::Relaxed);
                     if state == crate::ui::state::ProcessingState::Running as u8 {
@@ -323,7 +329,7 @@ impl WindowHandler for AppState {
                     Some(0)
                 },
                 WM_DESTROY => {
-                    self.handle_destroy(hwnd);
+                    self.handle_destroy();
                     Some(0)
                 },
                 WM_COPYDATA => Some(self.handle_copy_data(hwnd, lparam)),
@@ -761,43 +767,48 @@ impl AppState {
     }
 
     unsafe fn handle_size(&mut self, hwnd: HWND) -> LRESULT {
-        unsafe {
-            let mut client_rect: RECT = std::mem::zeroed();
-            if GetClientRect(hwnd, &mut client_rect) != 0 {
-                if let Some(ctrls) = &mut self.controls {
-                     use crate::ui::layout::{LayoutNode, SizePolicy::{Fixed, Flex}, AlignItems, JustifyContent};
+        use crate::ui::layout::{SizePolicy::{Fixed, Flex}, AlignItems, JustifyContent};
 
-                     let (search, search_height) = ctrls.search_panel.layout(client_rect.right);
-                     let (actions, action_height) = ctrls.action_panel.layout(client_rect.right);
-                     LayoutNode::col(0, 0)
-                        .with_child(LayoutNode::row(10, 10)
-                            .justify_content(JustifyContent::SpaceBetween)
-                            .align_items(AlignItems::Center)
-                            .with(ctrls.status_bar.label_hwnd(), Flex(1.0))
-                            .with(ctrls.header_panel.hwnd(), Fixed(170))
-                            .with_policy(Fixed(HEADER_HEIGHT))
-                        )
-                        .with(ctrls.search_panel.panel_hwnd(), Fixed(search_height))
-                        .with_child(LayoutNode::col(LIST_PADDING, 0)
-                             .with(ctrls.file_list.hwnd(), Flex(1.0))
-                             .with_policy(Flex(1.0))
-                        )
-                        .with_child(LayoutNode::col(10, 5)
-                             .with(ctrls.status_bar.progress_hwnd(), Fixed(22))
-                             .with_policy(Fixed(PROGRESS_HEIGHT))
-                        )
-                        .with(ctrls.action_panel.hwnd(), Fixed(action_height))
-                        .apply_layout(client_rect);
-                        
-                     ctrls.header_panel.refresh_layout();
-                     search.apply_layout(crate::utils::get_client_rect(ctrls.search_panel.panel_hwnd()));
-                     actions.apply_layout(crate::utils::get_client_rect(ctrls.action_panel.hwnd()));
-                     
-                     ctrls.file_list.update_columns();
-                }
+        if let Some(ctrls) = &mut self.controls {
+            let width = crate::utils::get_client_rect(hwnd).right;
+            let mut panels = measure_panels(ctrls, width);
+            let mut client_rect = viewport::layout_rect(hwnd, panels.minimum);
+            // Adding or removing a scrollbar may change how the toolbars wrap.
+            let content_width = client_rect.right - client_rect.left;
+            if content_width != width.max(panels.minimum.cx) {
+                panels = measure_panels(ctrls, content_width);
+                client_rect = viewport::layout_rect(hwnd, panels.minimum);
             }
-            0
+
+            let (search, search_height) = panels.search;
+            let (actions, action_height) = panels.actions;
+            LayoutNode::col(0, 0)
+               .with_child(LayoutNode::row(10, 10)
+                   .justify_content(JustifyContent::SpaceBetween)
+                   .align_items(AlignItems::Center)
+                   .with(ctrls.status_bar.label_hwnd(), Flex(1.0))
+                   .with(ctrls.header_panel.hwnd(), Fixed(170))
+                   .with_policy(Fixed(HEADER_HEIGHT))
+               )
+               .with(ctrls.search_panel.panel_hwnd(), Fixed(search_height))
+               .with_child(LayoutNode::col(LIST_PADDING, 0)
+                    .with(ctrls.file_list.hwnd(), Flex(1.0))
+                    .with_policy(Flex(1.0))
+               )
+               .with_child(LayoutNode::col(10, 5)
+                    .with(ctrls.status_bar.progress_hwnd(), Fixed(22))
+                    .with_policy(Fixed(PROGRESS_HEIGHT))
+               )
+               .with(ctrls.action_panel.hwnd(), Fixed(action_height))
+               .apply_layout(client_rect);
+
+            ctrls.header_panel.refresh_layout();
+            search.apply_layout(crate::utils::get_client_rect(ctrls.search_panel.panel_hwnd()));
+            actions.apply_layout(crate::utils::get_client_rect(ctrls.action_panel.hwnd()));
+
+            ctrls.file_list.update_columns();
         }
+        0
     }
 
     unsafe fn update_accuracy_label(&self) {
@@ -870,31 +881,32 @@ impl AppState {
             });
     }
 
-    unsafe fn handle_destroy(&mut self, hwnd: HWND) {
-        unsafe {
-            let mut rect: RECT = std::mem::zeroed();
-            if GetWindowRect(hwnd, &mut rect) != 0 {
-                self.config.window_x = rect.left;
-                self.config.window_y = rect.top;
-                self.config.window_width = rect.right - rect.left;
-                self.config.window_height = rect.bottom - rect.top;
-            }
-            if let Some(ctrls) = &self.controls {
-                let algo_idx = ComboBox::new(ctrls.action_panel.combo_hwnd()).get_selected_index();
-                self.config.combo_algo_index = if algo_idx >= 0 { algo_idx as u8 } else { 0 };
-                
-                let action_idx = ComboBox::new(ctrls.action_panel.action_mode_hwnd()).get_selected_index();
-                self.config.combo_action_index = if action_idx >= 0 { action_idx as u8 } else { 0 };
+    // Keep screen coordinates from the last normal window, including negative origins.
+    unsafe fn remember_normal_bounds(&mut self, hwnd: HWND) {
+        if !placement::normal(hwnd) { return; }
+        let rect = placement::window_rect(hwnd);
+        self.config.window_x = rect.left;
+        self.config.window_y = rect.top;
+        self.config.window_width = rect.right - rect.left;
+        self.config.window_height = rect.bottom - rect.top;
+    }
 
-                self.config.force_compress = Button::new(ctrls.action_panel.force_hwnd()).is_checked();
-            }
-            self.config.theme = self.theme;
-            self.config.enable_force_stop = self.enable_force_stop;
-            self.config.low_power_mode = self.low_power_mode;
-            self.config.save();
-            
-            std::process::exit(0);
+    fn handle_destroy(&mut self) {
+        if let Some(ctrls) = &self.controls {
+            let algo_idx = ComboBox::new(ctrls.action_panel.combo_hwnd()).get_selected_index();
+            self.config.combo_algo_index = if algo_idx >= 0 { algo_idx as u8 } else { 0 };
+
+            let action_idx = ComboBox::new(ctrls.action_panel.action_mode_hwnd()).get_selected_index();
+            self.config.combo_action_index = if action_idx >= 0 { action_idx as u8 } else { 0 };
+
+            self.config.force_compress = Button::new(ctrls.action_panel.force_hwnd()).is_checked();
         }
+        self.config.theme = self.theme;
+        self.config.enable_force_stop = self.enable_force_stop;
+        self.config.low_power_mode = self.low_power_mode;
+        self.config.save();
+
+        std::process::exit(0);
     }
 
     unsafe fn handle_copy_data(&mut self, hwnd: HWND, lparam: LPARAM) -> LRESULT {

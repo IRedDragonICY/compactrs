@@ -129,8 +129,7 @@ impl WindowHandler for WatcherState {
             crate::ui::theme::apply_theme_recursive(hwnd, self.is_dark);
             
             // Initial Layout
-            let client_rect = crate::utils::get_client_rect(hwnd);
-            self.do_layout(hwnd, client_rect, h_list, h_btn_add, h_btn_remove, h_btn_refresh, h_btn_close);
+            self.do_layout(hwnd, h_list, h_btn_add, h_btn_remove, h_btn_refresh, h_btn_close);
         }
         0
     }
@@ -217,17 +216,13 @@ impl WindowHandler for WatcherState {
                     }
                 },
                 WM_SIZE => {
-                    let w = (lparam & 0xFFFF) as i32;
-                    let h = ((lparam >> 16) & 0xFFFF) as i32;
-                    let rect = RECT { left: 0, top: 0, right: w, bottom: h };
-                    
                     let h_list = GetDlgItem(hwnd, IDC_LIST_WATCHERS as i32);
                     let h_btn_add = GetDlgItem(hwnd, IDC_BTN_ADD as i32);
                     let h_btn_remove = GetDlgItem(hwnd, IDC_BTN_REMOVE as i32);
                     let h_btn_refresh = GetDlgItem(hwnd, IDC_BTN_REFRESH as i32);
                     let h_btn_close = GetDlgItem(hwnd, IDC_BTN_CLOSE as i32);
                     
-                    self.do_layout(hwnd, rect, h_list, h_btn_add, h_btn_remove, h_btn_refresh, h_btn_close);
+                    self.do_layout(hwnd, h_list, h_btn_add, h_btn_remove, h_btn_refresh, h_btn_close);
                 },
                 WM_GETMINMAXINFO => {
                     let mmi = lparam as *mut MINMAXINFO;
@@ -243,8 +238,10 @@ impl WindowHandler for WatcherState {
 }
 
 impl WatcherState {
-    unsafe fn do_layout(&mut self, _hwnd: HWND, rect: RECT, h_list: HWND, h_add: HWND, h_rem: HWND, h_ref: HWND, h_close: HWND) {
+    unsafe fn do_layout(&mut self, hwnd: HWND, h_list: HWND, h_add: HWND, h_rem: HWND, h_ref: HWND, h_close: HWND) {
          use crate::ui::layout::{LayoutNode, SizePolicy::{Fixed, Flex}, AlignItems, JustifyContent};
+         // Allow for the four buttons, three gaps and horizontal padding.
+         let rect = crate::ui::viewport::layout_rect(hwnd, super::base::scaled_size(375, 120));
          
          LayoutNode::col(10, 10)
              .with(h_list, Flex(1.0))
@@ -273,10 +270,11 @@ impl WatcherState {
          }
     }
 
-    fn on_min_max_info(&mut self, _hwnd: HWND, mmi: *mut MINMAXINFO) {
+    fn on_min_max_info(&mut self, hwnd: HWND, mmi: *mut MINMAXINFO) {
         unsafe {
-            (*mmi).ptMinTrackSize.x = 600;
-            (*mmi).ptMinTrackSize.y = 300;
+            let work = crate::ui::placement::size(crate::ui::placement::work_for_window(hwnd));
+            (*mmi).ptMinTrackSize.x = 600.max(crate::ui::theme::scale(400)).min(work.cx);
+            (*mmi).ptMinTrackSize.y = 300.min(work.cy);
         }
     }
     

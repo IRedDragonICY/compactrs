@@ -6,6 +6,8 @@ pub mod state;
 pub mod dialogs;
 pub mod builder;
 pub mod framework;
+pub(crate) mod placement;
+pub(crate) mod viewport;
 pub mod taskbar;
 
 pub mod handlers;

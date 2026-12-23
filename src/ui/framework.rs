@@ -2,8 +2,11 @@
 
 use std::marker::PhantomData;
 use crate::types::*;
+use super::{placement, viewport};
 
 use crate::utils::to_wstring;
+
+const GA_ROOT: u32 = 2;
 
 /// Defines how the window should be positioned.
 pub enum WindowAlignment {
@@ -15,6 +18,16 @@ pub enum WindowAlignment {
 /// Trait to encapsulate window logic.
 /// Implement this for the state struct that drives the window.
 pub trait WindowHandler: Sized {
+    /// Fixed dialogs keep their layout in application pixels, even on a smaller monitor.
+    fn fixed_client_size(&self) -> Option<SIZE> { None }
+
+    unsafe fn layout_rect(&self, hwnd: HWND) -> RECT {
+        match self.fixed_client_size() {
+            Some(client) => viewport::layout_rect(hwnd, client),
+            None => crate::utils::get_client_rect(hwnd),
+        }
+    }
+
     /// Called when the window receives WM_CREATE.
     /// Use this to initialize control creation.
     /// Return 0 to continue creation, -1 to abort.
@@ -109,29 +122,20 @@ impl<'a, T: WindowHandler> WindowBuilder<'a, T> {
         // Resolve Icon
         let icon = self.icon.unwrap_or_else(|| load_app_icon(instance));
         
-        // Resolve Geometry
-        let (x, y) = match self.alignment {
-            WindowAlignment::Manual(x, y) => (x, y),
-            WindowAlignment::CenterOnScreen => {
-                let screen_w = GetSystemMetrics(SM_CXSCREEN);
-                let screen_h = GetSystemMetrics(SM_CYSCREEN);
-                ((screen_w - self.width) / 2, (screen_h - self.height) / 2)
-            },
-            WindowAlignment::CenterOnParent => {
-                if parent != std::ptr::null_mut() {
-                    let mut rect: RECT = std::mem::zeroed();
-                    GetWindowRect(parent, &mut rect);
-                    let p_width = rect.right - rect.left;
-                    let p_height = rect.bottom - rect.top;
-                    (rect.left + (p_width - self.width) / 2, rect.top + (p_height - self.height) / 2)
-                } else {
-                    // Fallback to center screen if no parent
-                    let screen_w = GetSystemMetrics(SM_CXSCREEN);
-                    let screen_h = GetSystemMetrics(SM_CYSCREEN);
-                    ((screen_w - self.width) / 2, (screen_h - self.height) / 2)
-                }
-            }
+        let fixed = self.state.fixed_client_size();
+        let desired = match fixed {
+            Some(client) => placement::outer_size(client, self.style, GetDpiForWindow(parent),
+                                                  placement::work_for_window(parent)),
+            None => SIZE { cx: self.width, cy: self.height },
         };
+        let rect = match self.alignment {
+            WindowAlignment::Manual(CW_USEDEFAULT, _) =>
+                placement::bounds(CW_USEDEFAULT, CW_USEDEFAULT, desired),
+            WindowAlignment::Manual(x, y) => placement::restored(x, y, desired),
+            WindowAlignment::CenterOnScreen => placement::centered(std::ptr::null_mut(), desired),
+            WindowAlignment::CenterOnParent => placement::centered(parent, desired),
+        };
+        let size = placement::size(rect);
 
         // Resolve Background (if None, use 0/null or default? Let's use 0 to let DefWindowProc or custom paint handle it, unless specified)
         // Actually, existing code used check for is_dark and passed brush. 
@@ -144,11 +148,16 @@ impl<'a, T: WindowHandler> WindowBuilder<'a, T> {
             &self.title,
             self.style,
             self.ex_style,
-            x, y, self.width, self.height,
+            rect.left, rect.top, size.cx, size.cy,
             parent,
             icon,
             background_brush
-        )
+        ).inspect(|&hwnd| {
+            // Resizable windows can measure their minimum once controls exist.
+            if fixed.is_none() || rect.left == CW_USEDEFAULT {
+                placement::refit(hwnd, fixed);
+            }
+        })
     }
 }
 
@@ -233,7 +242,12 @@ unsafe extern "system" fn wnd_proc<T: WindowHandler>(
     
     // 3. Delegate to state if valid
     if !ptr.is_null() {
+        if viewport::handle_message(hwnd, msg, wparam, lparam) { return 0; }
         let state = unsafe { &mut *ptr };
+        if placement::is_change(msg, wparam)
+            && placement::handle_change(hwnd, msg, wparam, lparam, state.fixed_client_size()) {
+            return 0;
+        }
         match msg {
             WM_CREATE => {
                 // Call on_create trait method
@@ -329,6 +343,11 @@ pub unsafe fn run_message_loop(hwnd: HWND) {
             if IsDialogMessageW(hwnd, &msg) == 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
+            } else if msg.message == WM_KEYDOWN {
+                let focus = viewport::GetFocus();
+                if !focus.is_null() && GetAncestor(focus, GA_ROOT) == hwnd {
+                    viewport::reveal(hwnd, focus);
+                }
             }
         }
     }

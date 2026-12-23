@@ -24,13 +24,16 @@ pub unsafe fn show_shortcuts_modal(parent: HWND, is_dark: bool) {
         &mut state, 
         "CompactRS_Shortcuts", 
         SHORTCUTS_TITLE, 
-        480.max(crate::ui::theme::unscale_ceil(160)),
-        352, // 10 rows, 9 gaps and 20 units of padding on each side
         is_dark
     );
 }
 
 impl WindowHandler for ShortcutsState {
+    fn fixed_client_size(&self) -> Option<SIZE> {
+        // 10 rows, 9 gaps and 20 units of padding on each side.
+        Some(super::base::scaled_size(480.max(crate::ui::theme::unscale_ceil(160)), 352))
+    }
+
     fn is_dark_mode(&self) -> bool {
         self.is_dark
     }
@@ -91,7 +94,7 @@ impl WindowHandler for ShortcutsState {
                 );
             }
 
-            let client_rect = crate::utils::get_client_rect(hwnd);
+            let client_rect = self.layout_rect(hwnd);
             col_node.apply_layout(client_rect);
 
             crate::ui::theme::apply_theme_recursive(hwnd, is_dark_mode);

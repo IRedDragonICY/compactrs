@@ -192,6 +192,7 @@ pub const SW_HIDE: i32 = 0;
 pub const WM_CREATE: u32 = 0x0001;
 pub const WM_DESTROY: u32 = 0x0002;
 pub const WM_SIZE: u32 = 0x0005;
+pub const WM_MOVE: u32 = 0x0003;
 pub const WM_PAINT: u32 = 0x000F;
 pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_KEYDOWN: u32 = 0x0100;
@@ -1106,6 +1107,7 @@ unsafe extern "system" {
     pub fn GetWindowTextW(hWnd: HWND, lpString: LPWSTR, nMaxCount: i32) -> i32;
     pub fn GetWindowTextLengthW(hWnd: HWND) -> i32;
     pub fn GetParent(hWnd: HWND) -> HWND;
+    pub fn GetAncestor(hwnd: HWND, gaFlags: u32) -> HWND;
     pub fn DestroyWindow(hWnd: HWND) -> BOOL;
     pub fn SetPropW(hWnd: HWND, lpString: LPCWSTR, hData: HANDLE) -> BOOL;
     pub fn GetPropW(hWnd: HWND, lpString: LPCWSTR) -> HANDLE;

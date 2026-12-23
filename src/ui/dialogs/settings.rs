@@ -4,6 +4,7 @@ use crate::ui::state::{AppTheme, BatchAction};
 use crate::ui::builder::ControlBuilder;
 use crate::utils::to_wstring;
 use crate::ui::framework::WindowHandler;
+use crate::ui::{placement, viewport};
 use crate::types::*;
 use crate::ui::wrappers::{Button, Label, Trackbar, ComboBox};
 use crate::ui::declarative::{DeclarativeContext, ContainerBuilder};
@@ -208,16 +209,11 @@ pub unsafe fn show_settings_modal(
         search_results: Vec::new(),
     };
     
-    let initial_width = 850;
-    let initial_height = 550;
-
     let ran_modal = crate::ui::dialogs::base::show_modal_singleton(
         parent, 
         &mut state, 
         "CompactRS_Settings", 
         SETTINGS_TITLE, 
-        initial_width,
-        initial_height,
         is_dark
     );
     
@@ -358,10 +354,8 @@ impl SettingsState {
         self.active_tab = index;
         
         let parent_hwnd = GetParent(self.tab_panels[0]);
-        let mut rect: RECT = std::mem::zeroed();
-        GetClientRect(parent_hwnd, &mut rect);
-        let lparam = ((rect.bottom & 0xFFFF) << 16) | (rect.right & 0xFFFF);
-        SendMessageW(parent_hwnd, WM_SIZE, 0, lparam as isize);
+        viewport::reset(parent_hwnd);
+        SendMessageW(parent_hwnd, WM_SIZE, 0, 0);
         
         for (i, &b) in self.tab_buttons.iter().enumerate() {
             let checked = if i == index { 1 } else { 0 };
@@ -443,27 +437,18 @@ impl SettingsState {
         if old_font_bold != std::ptr::null_mut() { DeleteObject(old_font_bold as _); }
         if old_font_icon != std::ptr::null_mut() { DeleteObject(old_font_icon as _); }
 
-        let new_width = crate::ui::theme::scale(850);
-        let new_height = crate::ui::theme::scale(550);
-        
-        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-        let mut win_rect = RECT { left: 0, top: 0, right: new_width, bottom: new_height };
-        AdjustWindowRect(&mut win_rect, style, 0);
-        
-        SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, win_rect.right - win_rect.left, win_rect.bottom - win_rect.top, SWP_NOMOVE | SWP_NOZORDER);
-        
-        let lparam_size = ((new_height & 0xFFFF) << 16) | (new_width & 0xFFFF);
-        SendMessageW(hwnd, WM_SIZE, 0, lparam_size as isize);
+        placement::refit(hwnd, self.fixed_client_size());
+        // The outer size may be unchanged when both scales exceed the work area.
+        SendMessageW(hwnd, WM_SIZE, 0, 0);
+        let combo = self.get_control(IDC_COMBO_UI_SCALE as i32);
+        if viewport::GetFocus() == combo { viewport::reveal(hwnd, combo); }
         
         InvalidateRect(hwnd, std::ptr::null(), 1);
 
         let parent = GetParent(hwnd);
         if parent != std::ptr::null_mut() {
-            crate::ui::window::ensure_minimum_window_size(parent);
-            let mut client_rc: RECT = std::mem::zeroed();
-            GetClientRect(parent, &mut client_rc);
-            let lparam_parent = ((client_rc.bottom & 0xFFFF) << 16) | (client_rc.right & 0xFFFF);
-            SendMessageW(parent, WM_SIZE, 0, lparam_parent as isize);
+            placement::refit(parent, None);
+            SendMessageW(parent, WM_SIZE, 0, 0);
             InvalidateRect(parent, std::ptr::null(), 1);
             
             let h_list = GetDlgItem(parent, crate::ui::controls::IDC_BATCH_LIST as i32);
@@ -475,6 +460,10 @@ impl SettingsState {
 }
 
 impl WindowHandler for SettingsState {
+    fn fixed_client_size(&self) -> Option<SIZE> {
+        Some(super::base::scaled_size(850, 550))
+    }
+
     fn is_dark_mode(&self) -> bool {
         self.is_dark
     }
@@ -793,9 +782,6 @@ impl WindowHandler for SettingsState {
             crate::ui::theme::apply_theme_recursive(hwnd, self.is_dark);
             
             self.switch_tab(0);
-            
-            let lparam_size = ((crate::ui::theme::scale(550) & 0xFFFF) << 16) | (crate::ui::theme::scale(850) & 0xFFFF);
-            SendMessageW(hwnd, WM_SIZE, 0, lparam_size as isize);
         }
         0
     }
@@ -846,9 +832,7 @@ impl WindowHandler for SettingsState {
                     None
                 },
                 WM_SIZE => {
-                    let w = (lparam & 0xFFFF) as i32;
-                    let h = ((lparam >> 16) & 0xFFFF) as i32;
-                    let rc = RECT { left: 0, top: 0, right: w, bottom: h };
+                    let rc = self.layout_rect(hwnd);
                     
                     let active_panel = self.tab_panels[self.active_tab];
                     
@@ -993,6 +977,7 @@ impl WindowHandler for SettingsState {
                                  }
                                  
                                  self.highlighted_control_id = Some(target.ctrl_id);
+                                 viewport::reveal(hwnd, self.get_control(target.ctrl_id as i32));
                                  InvalidateRect(self.tab_panels[target.tab_idx], std::ptr::null(), 1);
                              }
                          }

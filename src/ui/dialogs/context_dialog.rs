@@ -71,20 +71,13 @@ pub unsafe fn show(items: Vec<StartupItem>, config: AppConfig) {
     
     let hwnd_res = WindowBuilder::new(&mut state, "CompactRS_CtxDialog", "CompactRS - Processing")
         .style(WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE)
-        .size(crate::ui::theme::scale(500), crate::ui::theme::scale(180))
         .align(WindowAlignment::CenterOnScreen)
         .icon(icon)
         .background(bg_brush)
         .build(std::ptr::null_mut());
         
     if let Ok(hwnd) = hwnd_res {
-        let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-            if IsDialogMessageW(hwnd, &msg) == 0 {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
+        crate::ui::framework::run_message_loop(hwnd);
     }
 }
 
@@ -127,8 +120,7 @@ impl ContextDialogState {
     }
     
     unsafe fn do_layout(&mut self, hwnd: HWND) {
-        let mut rc: RECT = std::mem::zeroed();
-        GetClientRect(hwnd, &mut rc);
+        let rc = self.layout_rect(hwnd);
         
         use SizePolicy::{Fixed, Flex};
         
@@ -146,6 +138,10 @@ impl ContextDialogState {
 }
 
 impl WindowHandler for ContextDialogState {
+    fn fixed_client_size(&self) -> Option<SIZE> {
+        Some(super::base::scaled_size(500, 180))
+    }
+
     fn is_dark_mode(&self) -> bool {
         self.is_dark
     }

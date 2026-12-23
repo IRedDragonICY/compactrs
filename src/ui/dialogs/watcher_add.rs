@@ -59,13 +59,15 @@ pub unsafe fn show_watcher_add_modal(
         &mut state,
         "CompactRS_WatcherAdd",
         title,
-        600.max(unscale_ceil(380)),
-        200.max(unscale_ceil(130)),
         is_dark
     );
 }
 
 impl WindowHandler for WatcherAddState {
+    fn fixed_client_size(&self) -> Option<SIZE> {
+        Some(super::base::scaled_size(600.max(unscale_ceil(380)), 200.max(unscale_ceil(130))))
+    }
+
     fn is_dark_mode(&self) -> bool {
         self.is_dark
     }
@@ -129,7 +131,7 @@ impl WindowHandler for WatcherAddState {
             let h_btn_cancel = btn("Cancel", IDC_BTN_CANCEL);
             
             // Build Layout
-            let client_rect = crate::utils::get_client_rect(hwnd);
+            let client_rect = self.layout_rect(hwnd);
             
             LayoutNode::col(padding, 15)
                 .with_child(LayoutNode::row(0, 5)
