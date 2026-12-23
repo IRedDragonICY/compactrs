@@ -1,10 +1,11 @@
 use crate::types::HWND;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, atomic::{AtomicU8, AtomicU64}};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use crate::engine::wof::{WofAlgorithm, CompressionState};
 use crate::config::AppConfig;
 use crate::ui::components::{FileListView, Component};
+use crate::ui::components::file_list::FileSelection;
 use crate::engine::worker::scan_path_streaming;
 use crate::utils::to_wstring;
 use crate::logger::LogEntry;
@@ -250,7 +251,8 @@ pub struct AppState {
     // New batch processing state
     pub batch_items: Vec<BatchItem>,
     pub filtered_items: Vec<usize>, // maps UI row to batch_items index
-    pub processing_queue: Vec<usize>, // Queue of item indices waiting for processing
+    pub(crate) restoring_selection: bool,
+    pub processing_queue: VecDeque<u32>, // Stable batch item IDs in processing order
     
     // Search State
     pub search_state: SearchState,
@@ -308,7 +310,8 @@ impl AppState {
         Self {
             batch_items: Vec::new(),
             filtered_items: Vec::new(),
-            processing_queue: Vec::new(),
+            restoring_selection: false,
+            processing_queue: VecDeque::new(),
             search_state: SearchState::default(),
             next_item_id: 1,
             controls: None,
@@ -355,6 +358,44 @@ impl AppState {
         id
     }
     
+    pub fn can_remove_items(&self) -> bool {
+        let state = self.global_state.load(std::sync::atomic::Ordering::Relaxed);
+        matches!(ProcessingState::from_u8(state), ProcessingState::Idle | ProcessingState::Stopped)
+    }
+
+    // Items are appended in ID order. Sorting only changes filtered_items.
+    pub(crate) fn batch_index_by_id(&self, id: u32) -> Option<usize> {
+        self.batch_items.binary_search_by_key(&id, |item| item.id).ok()
+    }
+
+    pub(crate) unsafe fn prepare_watcher_item(&mut self, path: String, algo: WofAlgorithm) -> Option<usize> {
+        if self.batch_items.iter().any(|item| item.path == path) { return None; }
+        let id = self.add_batch_item(path);
+        self.set_item_algorithm(id, algo);
+        unsafe { self.refresh_file_list(); }
+
+        // A watcher targets the new batch item even when no row is visible for it.
+        self.batch_index_by_id(id)
+    }
+
+    pub(crate) fn take_ipc_indices(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.pending_ipc_ids).into_iter()
+            .filter_map(|id| self.batch_index_by_id(id))
+            .collect()
+    }
+
+    pub fn take_queued_indices(&mut self) -> Vec<usize> {
+        let limit = self.config.max_concurrent_items as usize;
+        let mut indices = Vec::new();
+        while limit == 0 || indices.len() < limit {
+            let Some(id) = self.processing_queue.pop_front() else { break };
+            if let Some(index) = self.batch_index_by_id(id) {
+                indices.push(index);
+            }
+        }
+        indices
+    }
+
     /// Remove a batch item by ID
     pub fn remove_batch_item(&mut self, id: u32) -> bool {
         if let Some(pos) = self.batch_items.iter().position(|item| item.id == id) {
@@ -386,6 +427,7 @@ impl AppState {
     
     /// Clear all batch items
     pub fn clear_batch(&mut self) {
+        self.processing_queue.clear();
         self.batch_items.clear();
         self.filtered_items.clear();
     }
@@ -437,7 +479,41 @@ impl AppState {
         });
     }
 
+    fn file_selection(&self) -> FileSelection {
+        let Some(ctrls) = &self.controls else { return FileSelection::default() };
+        ctrls.file_list.capture_selection(|row| {
+            let index = *self.filtered_items.get(row)?;
+            Some(self.batch_items.get(index)?.id)
+        })
+    }
+
+    fn restore_file_selection(&mut self, selection: FileSelection) {
+        if let Some(ctrls) = &self.controls {
+            // Setting native state sends synchronous change notifications for each row.
+            self.restoring_selection = true;
+            let ids = self.filtered_items.iter().map(|&index| self.batch_items[index].id);
+            ctrls.file_list.restore_selection(selection, ids);
+            self.restoring_selection = false;
+            unsafe { crate::ui::handlers::update_process_button_state(self); }
+        }
+    }
+
+    pub(crate) unsafe fn remove_selected_items(&mut self) {
+        if !self.can_remove_items() { return; }
+        // Capture before retain shifts the batch indices used by the old mapping.
+        let selection = self.file_selection();
+        if selection.selected.is_empty() { return; }
+        self.batch_items.retain(|item| !selection.selected.contains(&item.id));
+        unsafe { self.rebuild_file_list(selection); }
+    }
+
     pub fn sort_filtered_items(&mut self) {
+        let selection = self.file_selection();
+        self.sort_rows();
+        self.restore_file_selection(selection);
+    }
+
+    fn sort_rows(&mut self) {
         if self.sort_column < 0 { return; }
         let sort_col = self.sort_column;
         let asc = self.sort_ascending;
@@ -478,6 +554,11 @@ impl AppState {
     }
 
     pub unsafe fn refresh_file_list(&mut self) {
+        let selection = self.file_selection();
+        unsafe { self.rebuild_file_list(selection); }
+    }
+
+    unsafe fn rebuild_file_list(&mut self, selection: FileSelection) {
         self.filtered_items.clear();
 
         // Extract required search state components without maintaining a strict reference 
@@ -569,7 +650,7 @@ impl AppState {
             && size_filter == 0
             && !self.search_state.use_regex;
 
-        self.sort_filtered_items();
+        self.sort_rows();
         
         if let Some(ctrls) = &self.controls {
             let current_count = self.filtered_items.len();
@@ -599,5 +680,30 @@ impl AppState {
             
             crate::ui::wrappers::Label::new(ctrls.search_panel.results_hwnd()).set_text_w(&msg);
         }
+        self.restore_file_selection(selection);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watcher_targets_the_requested_item_when_sorted_or_filtered() {
+        let mut st = AppState::new();
+        st.add_batch_item("Z".into());
+        st.sort_column = 0;
+        let algo = WofAlgorithm::Lzx;
+        let sorted = unsafe { st.prepare_watcher_item("A".into(), algo) }.unwrap();
+        assert_eq!(st.filtered_items, [1, 0]);
+        assert_eq!(st.batch_items[sorted].path, "A");
+        assert_eq!(st.batch_items[sorted].algorithm, algo);
+
+        st.search_state.text = "Z".into();
+        let hidden = unsafe { st.prepare_watcher_item("B".into(), algo) }.unwrap();
+        assert_eq!(st.filtered_items, [0]);
+        assert_eq!(st.batch_items[hidden].path, "B");
+        assert!(unsafe { st.prepare_watcher_item("B".into(), algo) }.is_none());
+        assert_eq!(st.batch_items.len(), 3);
     }
 }

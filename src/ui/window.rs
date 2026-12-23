@@ -514,7 +514,6 @@ impl AppState {
                              }
                          }
                      }
-                     self.pending_ipc_ids.clear();
                 }
                 SendMessageW(hwnd, WM_COMMAND, IDC_BTN_PROCESS_ALL as usize, 1);
                 return 0;
@@ -568,14 +567,8 @@ impl AppState {
                      crate::ui::dialogs::append_log_entry(self.console_hwnd, entry);
                  },
                  UiMessage::Finished => {
-                     if !self.processing_queue.is_empty() {
-                         let max = self.config.max_concurrent_items as usize;
-                         let next_indices: Vec<usize> = if max > 0 && self.processing_queue.len() > max {
-                             self.processing_queue.drain(0..max).collect()
-                         } else {
-                             self.processing_queue.drain(..).collect()
-                         };
-                         
+                     let next_indices = self.take_queued_indices();
+                     if !next_indices.is_empty() {
                          handlers::start_processing_internal(self, hwnd, next_indices);
                          
                          let queued_count = self.processing_queue.len();
@@ -663,12 +656,7 @@ impl AppState {
                      handlers::update_process_button_state(self);
                  },
                  UiMessage::WatcherTrigger(path, algo) => {
-                     if !self.batch_items.iter().any(|item| item.path == path) {
-                         let id = self.add_batch_item(path.clone());
-                         self.set_item_algorithm(id, algo);
-                         
-                         self.refresh_file_list();
-                         
+                     if let Some(index) = self.prepare_watcher_item(path, algo) {
                          let original_idx = if let Some(ctrls) = &self.controls {
                              let combo = crate::ui::wrappers::ComboBox::new(ctrls.action_panel.combo_hwnd());
                              let idx = combo.get_selected_index();
@@ -676,9 +664,7 @@ impl AppState {
                              idx
                          } else { 0 };
                          
-                         if let Some(row) = self.find_ui_row_by_id(id) {
-                             handlers::start_processing(self, hwnd, vec![row as usize]);
-                         }
+                         handlers::start_processing(self, hwnd, vec![index]);
                          
                          if let Some(ctrls) = &self.controls {
                              crate::ui::wrappers::ComboBox::new(ctrls.action_panel.combo_hwnd()).set_selected_index(original_idx);
@@ -1038,8 +1024,10 @@ impl AppState {
                     handlers::on_list_click(self, hwnd, nmia.iItem, nmia.iSubItem, nmhdr.code);
                 } else if nmhdr.code == LVN_COLUMNCLICK {
                     handlers::on_column_click(self, lparam);
-                } else if nmhdr.code == LVN_ITEMCHANGED {
-                   handlers::update_process_button_state(self);
+                } else if matches!(nmhdr.code, LVN_ITEMCHANGED | LVN_ODSTATECHANGED) {
+                    if !self.restoring_selection {
+                        handlers::update_process_button_state(self);
+                    }
                 } else if nmhdr.code == NM_RCLICK {
                      let nmia = &*(lparam as *const NMITEMACTIVATE);
                      if handlers::on_list_rclick(self, hwnd, nmia.iItem, nmia.iSubItem) {

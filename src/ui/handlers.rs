@@ -31,32 +31,12 @@ pub unsafe fn on_add_folder(st: &mut AppState) {
 }
 
 pub unsafe fn on_remove_selected(st: &mut AppState) {
-    let mut selected_indices = if let Some(ctrls) = &st.controls {
-        ctrls.file_list.get_selected_indices()
-    } else { Vec::new() };
-    
-    // Sort reverse to remove correctly
-    selected_indices.sort_by(|a, b| b.cmp(a));
-    
-    let ids_to_remove: Vec<u32> = selected_indices.iter()
-        .filter_map(|&ui_idx| {
-             if ui_idx < st.filtered_items.len() {
-                 st.batch_items.get(st.filtered_items[ui_idx]).map(|i| i.id)
-             } else { None }
-        })
-        .collect();
-    
-    for id in ids_to_remove { 
-        st.remove_batch_item(id); 
-    }
-    
-    st.refresh_file_list();
-    update_process_button_state(st);
+    st.remove_selected_items();
 }
 
 pub unsafe fn on_clear_all(st: &mut AppState) {
+    if !st.can_remove_items() { return; }
     st.clear_batch();
-    st.next_item_id = 1;
 
     if let Some(ctrls) = &st.controls {
         ctrls.file_list.clear_all();
@@ -77,8 +57,31 @@ pub unsafe fn on_clear_all(st: &mut AppState) {
     update_process_button_state(st);
 }
 
+fn visible_pending_indices(st: &AppState) -> impl Iterator<Item = usize> + '_ {
+    st.filtered_items.iter().copied().filter(|&index| {
+        matches!(st.batch_items[index].status, BatchStatus::Pending | BatchStatus::Error(_))
+    })
+}
+
+fn manual_process_indices(st: &AppState, selected: &[usize]) -> Vec<usize> {
+    if !selected.is_empty() {
+        return selected.iter().filter_map(|&row| st.filtered_items.get(row).copied()).collect();
+    }
+
+    // Keep batch order for Process All even when the visible rows are sorted.
+    let mut indices: Vec<_> = visible_pending_indices(st).collect();
+    indices.sort_unstable();
+    indices
+}
 
 pub unsafe fn on_process_all(st: &mut AppState, hwnd: HWND, is_auto_start: bool) {
+    if is_auto_start {
+        // Startup and IPC requests are explicit, even when hidden by a filter.
+        let indices = st.take_ipc_indices();
+        start_processing(st, hwnd, indices);
+        return;
+    }
+
     if st.batch_items.is_empty() {
         let w_info = to_wstring("Info");
         let w_msg = to_wstring("Add folders first!");
@@ -87,33 +90,14 @@ pub unsafe fn on_process_all(st: &mut AppState, hwnd: HWND, is_auto_start: bool)
     }
     
     if let Some(ctrls) = &st.controls {
-        let ui_indices = ctrls.file_list.get_selected_indices();
-        
-        let mut actual_indices = Vec::new();
-        
-        if ui_indices.is_empty() {
-           actual_indices = st.batch_items.iter().enumerate()
-                .filter(|(_, item)| item.status == BatchStatus::Pending || matches!(item.status, BatchStatus::Error(_)))
-                .map(|(i, _)| i)
-                .collect();
-                
-            if actual_indices.is_empty() && !is_auto_start {
-                 let w_info = to_wstring("Info");
-                 let w_msg = to_wstring("No pending items to process.");
-                 MessageBoxW(hwnd, w_msg.as_ptr(), w_info.as_ptr(), MB_OK | MB_ICONINFORMATION);
-                 return;
-            }
-        } else {
-             for idx in ui_indices {
-                 if idx < st.filtered_items.len() {
-                     actual_indices.push(st.filtered_items[idx]);
-                 }
-             }
+        let indices = manual_process_indices(st, &ctrls.file_list.get_selected_indices());
+        if indices.is_empty() {
+            let w_info = to_wstring("Info");
+            let w_msg = to_wstring("No pending items to process.");
+            MessageBoxW(hwnd, w_msg.as_ptr(), w_info.as_ptr(), MB_OK | MB_ICONINFORMATION);
+            return;
         }
-        
-        if actual_indices.is_empty() { return; }
-
-        start_processing(st, hwnd, actual_indices);
+        start_processing(st, hwnd, indices);
     }
 }
 
@@ -125,11 +109,10 @@ pub unsafe fn start_processing(st: &mut AppState, hwnd: HWND, mut indices_to_pro
 
     let max = st.config.max_concurrent_items as usize;
     
+    st.processing_queue.clear();
     if max > 0 && indices_to_process.len() > max {
-        let queued = indices_to_process.split_off(max);
-        st.processing_queue = queued;
-    } else {
-        st.processing_queue.clear();
+        st.processing_queue.extend(indices_to_process.drain(max..)
+            .filter_map(|idx| st.batch_items.get(idx).map(|item| item.id)));
     }
     
     start_processing_internal(st, hwnd, indices_to_process);
@@ -286,22 +269,12 @@ pub unsafe fn update_process_button_state(st: &AppState) {
         let total_count = st.batch_items.len();
         let global_state = ProcessingState::from_u8(st.global_state.load(Ordering::Relaxed));
         
-        if selected_count > 0 {
-             btn_process.set_enabled(global_state == ProcessingState::Idle || global_state == ProcessingState::Stopped);
-        } else {
-            let pending_count = st.batch_items.iter()
-                .filter(|i| i.status == BatchStatus::Pending || matches!(i.status, BatchStatus::Error(_)))
-                .count();
-                
-            if pending_count > 0 {
-                btn_process.set_enabled(global_state == ProcessingState::Idle || global_state == ProcessingState::Stopped);
-            } else {
-                btn_process.set_enabled(false);
-            }
-        }
+        let idle = matches!(global_state, ProcessingState::Idle | ProcessingState::Stopped);
+        btn_process.set_enabled(idle && (selected_count > 0 || visible_pending_indices(st).next().is_some()));
 
-        btn_remove.set_enabled(selected_count > 0 && global_state != ProcessingState::Running);
-        btn_clear.set_enabled(total_count > 0 && global_state != ProcessingState::Running);
+        let can_remove = st.can_remove_items();
+        btn_remove.set_enabled(selected_count > 0 && can_remove);
+        btn_clear.set_enabled(total_count > 0 && can_remove);
 
         let icon_pause = [0x23F8, 0];
         let icon_resume = [0x25B6, 0];
@@ -747,7 +720,9 @@ pub unsafe fn handle_context_menu(st: &mut AppState, hwnd: HWND, wparam: WPARAM)
                     } else if any_pending {
                         let _ = AppendMenuW(menu, MF_STRING, 1005, to_wstring("Start Selected").as_ptr());
                     }
-                    let _ = AppendMenuW(menu, MF_STRING, 1004, to_wstring("Remove").as_ptr());
+                    if st.can_remove_items() {
+                        let _ = AppendMenuW(menu, MF_STRING, 1004, to_wstring("Remove").as_ptr());
+                    }
                     let _ = AppendMenuW(menu, MF_STRING, 1006, to_wstring("Open File Location").as_ptr());
 
                     let _cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, std::ptr::null());
@@ -828,4 +803,79 @@ pub unsafe fn process_clipboard(hwnd: HWND, st: &mut AppState) {
     }
     
     CloseClipboard();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manual_processing_obeys_visible_rows_and_explicit_selection() {
+        let mut st = AppState::new();
+        for path in ["Z", "A3", "A1", "A2"] { st.add_batch_item(path.into()); }
+        st.batch_items[1].status = BatchStatus::Error("retry".into());
+        st.batch_items[2].status = BatchStatus::Complete;
+        st.sort_column = 0;
+        st.search_state.text = "A".into();
+        unsafe { st.refresh_file_list(); }
+        assert_eq!(st.filtered_items, [2, 3, 1]);
+        assert_eq!(manual_process_indices(&st, &[]), [1, 3]);
+        assert_eq!(manual_process_indices(&st, &[0, 2]), [2, 1]);
+
+        st.search_state.text = "missing".into();
+        unsafe { st.refresh_file_list(); }
+        assert!(manual_process_indices(&st, &[]).is_empty());
+        st.search_state.text.clear();
+        unsafe { st.refresh_file_list(); }
+        assert_eq!(manual_process_indices(&st, &[]), [0, 1, 3]);
+    }
+
+    #[test]
+    fn automatic_requests_keep_hidden_ids_and_skip_removed_items() {
+        let mut st = AppState::new();
+        let removed = st.add_batch_item("removed".into());
+        st.add_batch_item("visible".into());
+        let hidden = st.add_batch_item("hidden".into());
+        st.pending_ipc_ids = vec![removed, hidden];
+        st.remove_batch_item(removed);
+        st.search_state.text = "visible".into();
+        unsafe { st.refresh_file_list(); }
+        assert_eq!(manual_process_indices(&st, &[]), [0]);
+        assert_eq!(st.take_ipc_indices(), [1]);
+        assert!(st.take_ipc_indices().is_empty());
+    }
+
+    #[test]
+    fn queued_items_keep_their_identity_after_removal() {
+        let mut st = AppState::new();
+        st.config.max_concurrent_items = 1;
+        let a = st.add_batch_item("A".into());
+        let b = st.add_batch_item("B".into());
+        st.add_batch_item("C".into());
+        let d = st.add_batch_item("D".into());
+        // Without controls start_processing queues the overflow but starts no worker.
+        unsafe { start_processing(&mut st, std::ptr::null_mut(), vec![0, 1, 3, 2]); }
+        st.remove_batch_item(a);
+        assert_eq!(st.take_queued_indices(), [0]);
+        assert_eq!(st.batch_items[0].id, b);
+        st.remove_batch_item(d);
+        assert_eq!(st.take_queued_indices(), [1]);
+        assert!(st.processing_queue.is_empty());
+    }
+
+    #[test]
+    fn active_batches_cannot_be_cleared() {
+        let mut st = AppState::new();
+        let id = st.add_batch_item("A".into());
+        for state in [ProcessingState::Running, ProcessingState::Paused] {
+            st.global_state.store(state as u8, Ordering::Relaxed);
+            assert!(!st.can_remove_items());
+            unsafe { on_clear_all(&mut st); }
+            assert_eq!(st.batch_items.len(), 1);
+        }
+        st.global_state.store(ProcessingState::Idle as u8, Ordering::Relaxed);
+        unsafe { on_clear_all(&mut st); }
+        assert!(st.batch_items.is_empty());
+        assert_ne!(st.add_batch_item("B".into()), id);
+    }
 }
