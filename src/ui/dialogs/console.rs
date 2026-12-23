@@ -161,6 +161,8 @@ unsafe fn format_log_entry(entry: &LogEntry) -> Vec<u16> {
 }
 
 impl WindowHandler for ConsoleState {
+    const CLOSE_ON_ESCAPE: bool = true;
+
     fn is_dark_mode(&self) -> bool {
         self.is_dark
     }

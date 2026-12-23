@@ -90,6 +90,8 @@ pub unsafe fn show_watcher_modal(
 }
 
 impl WindowHandler for WatcherState {
+    const CLOSE_ON_ESCAPE: bool = true;
+
     fn is_dark_mode(&self) -> bool {
         self.is_dark
     }

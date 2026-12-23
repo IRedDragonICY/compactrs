@@ -1105,6 +1105,7 @@ unsafe extern "system" {
     pub fn GetWindowTextW(hWnd: HWND, lpString: LPWSTR, nMaxCount: i32) -> i32;
     pub fn GetWindowTextLengthW(hWnd: HWND) -> i32;
     pub fn GetParent(hWnd: HWND) -> HWND;
+    pub fn GetAncestor(hwnd: HWND, gaFlags: u32) -> HWND;
     pub fn DestroyWindow(hWnd: HWND) -> BOOL;
     pub fn SetPropW(hWnd: HWND, lpString: LPCWSTR, hData: HANDLE) -> BOOL;
     pub fn GetPropW(hWnd: HWND, lpString: LPCWSTR) -> HANDLE;

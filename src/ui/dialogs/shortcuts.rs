@@ -25,12 +25,14 @@ pub unsafe fn show_shortcuts_modal(parent: HWND, is_dark: bool) {
         "CompactRS_Shortcuts", 
         SHORTCUTS_TITLE, 
         480, 
-        400, 
+        432,
         is_dark
     );
 }
 
 impl WindowHandler for ShortcutsState {
+    const CLOSE_ON_ESCAPE: bool = true;
+
     fn is_dark_mode(&self) -> bool {
         self.is_dark
     }
@@ -62,6 +64,7 @@ impl WindowHandler for ShortcutsState {
                 ("Double Click (Action)", "Toggle Compress/Decompress"),
                 ("Space", "Start Processing Selected"),
                 ("Ctrl + Space", "Pause/Resume Selected"),
+                ("Esc", "Close This Dialog Window"),
             ];
             
             const SS_RIGHT: u32 = 0x2;

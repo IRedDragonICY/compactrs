@@ -28,6 +28,8 @@ pub unsafe fn show_about_modal(parent: HWND, is_dark: bool) {
 }
 
 impl WindowHandler for AboutState {
+    const CLOSE_ON_ESCAPE: bool = true;
+
     fn is_dark_mode(&self) -> bool {
         self.is_dark
     }
