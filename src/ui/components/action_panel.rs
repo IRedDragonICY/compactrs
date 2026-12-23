@@ -10,7 +10,7 @@ use crate::types::*;
 use super::base::Component;
 use crate::ui::builder::ControlBuilder;
 use crate::ui::controls::{apply_button_theme, apply_combobox_theme, apply_accent_button_theme};
-use crate::ui::layout::{LayoutNode, SizePolicy, AlignItems};
+use crate::ui::layout::{combo_height, combo_width, LayoutNode, SizePolicy, AlignItems, JustifyContent};
 
 const ICON_FILES: &[u16] = &[0xD83D, 0xDCC4, 0]; // 📄
 const ICON_FOLDER: &[u16] = &[0xD83D, 0xDCC1, 0]; // 📂
@@ -230,49 +230,61 @@ impl Component for ActionPanel {
 
 impl ActionPanel {
     pub unsafe fn refresh_layout(&self) {
-        use SizePolicy::{Fixed, Flex};
-        
-        let mut rect: RECT = std::mem::zeroed();
-        GetClientRect(self.hwnd_panel, &mut rect);
-        
-        // Use a flex spacer to correctly push right-side controls dynamically without overflowing
-        let lbl_row = LayoutNode::row(0, 5)
-            .align_items(AlignItems::Center)
-            .with_child(LayoutNode::row(0, 5)
-                .with(self.hwnd_lbl_input, Fixed(143))
-                .with_policy(Fixed(143))
-            )
-            .flex_spacer()
-            .with_child(LayoutNode::row(0, 5)
-                .with(self.hwnd_lbl_action_mode, Fixed(100))
-                .with(self.hwnd_lbl_algo, Fixed(100))
-                .with_policy(Fixed(471)) // Aligns to combo boxes
-            );
+        let rect = crate::utils::get_client_rect(self.hwnd_panel);
+        self.layout(rect.right).0.apply_layout(rect);
+    }
 
-        let btn_row = LayoutNode::row(3, 5)
-            .align_items(AlignItems::Center)
-            .with_child(LayoutNode::row(0, 5)
-                .with(self.hwnd_files, Fixed(32))
-                .with(self.hwnd_folder, Fixed(32))
-                .with(self.hwnd_remove, Fixed(32))
-                .with(self.hwnd_clear, Fixed(32))
-                .with_policy(Fixed(143)) // 32*4 + 3*5 = 143
-            )
-            .flex_spacer()
-            .with_child(LayoutNode::row(0, 5)
-                .with(self.hwnd_action_mode, Fixed(100))
-                .with(self.hwnd_combo_algo, Fixed(100))
-                .with(self.hwnd_force, Fixed(65))
-                .with(self.hwnd_lbl_accuracy, Fixed(80))
-                .with(self.hwnd_pause, Fixed(32))
-                .with(self.hwnd_process, Fixed(32))
-                .with(self.hwnd_cancel, Fixed(32))
-                .with_policy(Fixed(471)) // 100+100+65+80+32+32+32 + 6*5 = 471
-            );
+    pub(crate) fn layout(&self, width: i32) -> (LayoutNode, i32) {
+        use SizePolicy::Fixed;
+        use crate::ui::theme::scale;
 
-        LayoutNode::col(0, 0)
-            .with_child(lbl_row.with_policy(Fixed(22)))
-            .with_child(btn_row.with_policy(Flex(1.0)))
-            .apply_layout(rect);
+        let labelled = |label, control: LayoutNode, width| {
+            LayoutNode::col(0, 0)
+                .with(label, Fixed(22))
+                .with_child(control)
+                .with_policy(Fixed(width))
+        };
+        let buttons = LayoutNode::row(0, 0)
+            .justify_content(JustifyContent::SpaceBetween)
+            .with(self.hwnd_files, Fixed(32))
+            .with(self.hwnd_folder, Fixed(32))
+            .with(self.hwnd_remove, Fixed(32))
+            .with(self.hwnd_clear, Fixed(32));
+        let input = labelled(self.hwnd_lbl_input, buttons, 143);
+        let playback = LayoutNode::row(0, 0)
+            .justify_content(JustifyContent::SpaceBetween)
+            .with(self.hwnd_pause, Fixed(32))
+            .with(self.hwnd_process, Fixed(32))
+            .with(self.hwnd_cancel, Fixed(32))
+            .with_policy(Fixed(106))
+            .cross_policy(Fixed(32));
+
+        let combo = |label, hwnd, text_width| {
+            labelled(label, LayoutNode::flex(hwnd, 1.0), combo_width(text_width))
+        };
+        let mut options = LayoutNode::row(0, 5)
+            .align_items(AlignItems::FlexEnd)
+            .with_child(combo(self.hwnd_lbl_action_mode, self.hwnd_action_mode, 90))
+            .with_child(combo(self.hwnd_lbl_algo, self.hwnd_combo_algo, 68))
+            .with_child(LayoutNode::fixed(self.hwnd_force, 65).cross_policy(Fixed(32)))
+            .with_child(LayoutNode::fixed(self.hwnd_lbl_accuracy, 80).cross_policy(Fixed(32)));
+
+        let mut row = LayoutNode::row(0, 5)
+            .align_items(AlignItems::FlexEnd)
+            .with_child(input)
+            .flex_spacer();
+        let row_height = 22 + combo_height(self.hwnd_action_mode).max(32);
+        let needed = row.min_row_width() + options.min_row_width() + scale(106)
+            + 2 * scale(5) + 2 * scale(3);
+        if width < needed {
+            let stack = LayoutNode::col(3, 5)
+                .with_child(options.with_policy(Fixed(row_height)))
+                .with_child(row.with_child(playback));
+            (stack, row_height + 54 + 5 + 6)
+        } else {
+            row.padding = 3;
+            row.children.append(&mut options.children);
+            (row.with_child(playback), row_height + 6)
+        }
     }
 }

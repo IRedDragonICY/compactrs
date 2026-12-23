@@ -5,7 +5,7 @@ use crate::types::*;
 use super::base::Component;
 use crate::ui::builder::ControlBuilder;
 use crate::ui::controls::*;
-use crate::ui::layout::{LayoutNode, SizePolicy, AlignItems, JustifyContent, FlexWrap};
+use crate::ui::layout::{combo_height, combo_width, LayoutNode, SizePolicy, AlignItems};
 use crate::w;
 
 pub struct SearchPanelIds {
@@ -202,33 +202,43 @@ impl Component for SearchPanel {
 
 impl SearchPanel {
     pub unsafe fn refresh_layout(&self) {
+        let rect = crate::utils::get_client_rect(self.hwnd_panel);
+        self.layout(rect.right).0.apply_layout(rect);
+    }
+
+    pub(crate) fn layout(&self, width: i32) -> (LayoutNode, i32) {
         use SizePolicy::{Fixed, Flex};
-        
-        let mut rect: RECT = std::mem::zeroed();
-        GetClientRect(self.hwnd_panel, &mut rect);
-        
-        let row1 = LayoutNode::row(6, 0)
-            .justify_content(JustifyContent::SpaceBetween)
-            .align_items(AlignItems::Center)
+        use crate::ui::theme::scale;
+
+        let search = LayoutNode::row(6, 0)
             .with(self.hwnd_search, Flex(1.0))
             .spacer(10)
-            .with(self.hwnd_lbl_results, Fixed(200));
+            .with(self.hwnd_lbl_results, Fixed(200))
+            .with_policy(Fixed(40));
 
-        let row2 = LayoutNode::row(8, 10)
-            .flex_wrap(FlexWrap::Wrap)
+        let mut filters = LayoutNode::row(0, 10)
             .align_items(AlignItems::Center)
             .with(self.hwnd_lbl_filter_by, Fixed(60))
-            .with(self.hwnd_combo_filter_col, Fixed(100))
+            .with(self.hwnd_combo_filter_col, Fixed(100.max(combo_width(40))))
             .with(self.hwnd_lbl_algo, Fixed(65))
-            .with(self.hwnd_combo_algo, Fixed(90))
+            .with(self.hwnd_combo_algo, Fixed(combo_width(68)));
+        let options = LayoutNode::row(0, 10)
+            .align_items(AlignItems::Center)
             .with(self.hwnd_lbl_size, Fixed(35))
-            .with(self.hwnd_combo_size, Fixed(90))
+            .with(self.hwnd_combo_size, Fixed(combo_width(90)))
             .with(self.hwnd_chk_case, Fixed(110))
             .with(self.hwnd_chk_regex, Fixed(70));
 
-        LayoutNode::col(0, 0)
-            .with_child(row1.with_policy(Fixed(40)))
-            .with_child(row2.with_policy(Flex(1.0)))
-            .apply_layout(rect);
+        // Wrap whole groups so a label never separates from its dropdown.
+        let needed = filters.min_row_width() + options.min_row_width() + scale(10) + 2 * scale(8);
+        let row_height = combo_height(self.hwnd_combo_size).max(29);
+        let (rows, height) = if width < needed {
+            (LayoutNode::col(8, 8).with_child(filters).with_child(options), 2 * row_height + 8)
+        } else {
+            filters.padding = 8;
+            filters.children.extend(options.children);
+            (filters, row_height)
+        };
+        (LayoutNode::col(0, 0).with_child(search).with_child(rows), 40 + 16 + height)
     }
 }

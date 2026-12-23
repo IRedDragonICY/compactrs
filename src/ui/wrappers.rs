@@ -245,9 +245,7 @@ unsafe extern "system" fn header_subclass_proc(
                 // Handle header custom draw for flat look
                 if nmhdr.hwndFrom == h_header {
                     let nmcd = &mut *(lparam as *mut NMCUSTOMDRAW);
-                    let is_dark = crate::ui::theme::is_system_dark_mode();
-                    
-                    if let Some(result) = crate::ui::theme::handle_flat_header_customdraw(h_header, nmcd, is_dark) {
+                    if let Some(result) = crate::ui::theme::handle_flat_header_customdraw(h_header, nmcd) {
                         return result;
                     }
                 }

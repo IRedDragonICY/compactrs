@@ -8,6 +8,7 @@ use crate::engine::wof::WofAlgorithm;
 use crate::w;
 use crate::utils::to_wstring;
 use crate::ui::framework::WindowHandler;
+use crate::ui::theme::unscale_ceil;
 use crate::types::*;
 use std::sync::{Arc, Mutex};
 
@@ -58,13 +59,15 @@ pub unsafe fn show_watcher_add_modal(
         &mut state,
         "CompactRS_WatcherAdd",
         title,
-        600,
-        200,
         is_dark
     );
 }
 
 impl WindowHandler for WatcherAddState {
+    fn fixed_client_size(&self) -> Option<SIZE> {
+        Some(super::base::scaled_size(600.max(unscale_ceil(380)), 200.max(unscale_ceil(130))))
+    }
+
     fn is_dark_mode(&self) -> bool {
         self.is_dark
     }
@@ -120,7 +123,7 @@ impl WindowHandler for WatcherAddState {
             let mut days_node = LayoutNode::row(0, 5);
             for (id, txt) in days {
                  let h = builder(id).checkbox().text(txt).checked(id == IDC_CHK_EVERYDAY).build();
-                 days_node = days_node.with(h, Fixed(if id == IDC_CHK_EVERYDAY { 90 } else { 55 }));
+                 days_node = days_node.with(h, Flex(if id == IDC_CHK_EVERYDAY { 1.5 } else { 1.0 }));
             }
             
             // 5. Buttons
@@ -128,7 +131,7 @@ impl WindowHandler for WatcherAddState {
             let h_btn_cancel = btn("Cancel", IDC_BTN_CANCEL);
             
             // Build Layout
-            let client_rect = crate::utils::get_client_rect(hwnd);
+            let client_rect = self.layout_rect(hwnd);
             
             LayoutNode::col(padding, 15)
                 .with_child(LayoutNode::row(0, 5)
@@ -139,12 +142,12 @@ impl WindowHandler for WatcherAddState {
                 )
                 .with_child(LayoutNode::row(0, 5)
                     .with(h_lbl_algo, Fixed(70))
-                    .with(h_combo, Fixed(100))
+                    .with(h_combo, Fixed(100.max(crate::ui::layout::combo_width(68))))
                     .spacer(30)
-                    .with(h_lbl_time, Fixed(90))
-                    .with(h_hour, Fixed(30))
+                    .with(h_lbl_time, Fixed(100))
+                    .with(h_hour, Fixed(30.max(unscale_ceil(24))))
                     .with(h_sep, Fixed(10))
-                    .with(h_min, Fixed(30))
+                    .with(h_min, Fixed(30.max(unscale_ceil(24))))
                     .flex_spacer()
                 )
                 .with_child(LayoutNode::row(0, 5)

@@ -21,23 +21,25 @@ pub unsafe fn show_about_modal(parent: HWND, is_dark: bool) {
         &mut state, 
         "CompactRS_About", 
         ABOUT_TITLE, 
-        400, 
-        480, // Tinggi diperpendek menyesuaikan konten
         is_dark
     );
 }
 
 impl WindowHandler for AboutState {
+    fn fixed_client_size(&self) -> Option<SIZE> {
+        Some(super::base::scaled_size(400, 480))
+    }
+
     fn is_dark_mode(&self) -> bool {
         self.is_dark
     }
 
     fn on_create(&mut self, hwnd: HWND) -> LRESULT {
         unsafe {
-            use crate::ui::layout::{LayoutNode, SizePolicy::Fixed, AlignItems, JustifyContent};
+            use crate::ui::layout::{LayoutNode, SizePolicy::{Fixed, Flex}, AlignItems, JustifyContent};
             crate::ui::theme::set_window_frame_theme(hwnd, self.is_dark);
             
-            let client_rect = crate::utils::get_client_rect(hwnd);
+            let client_rect = self.layout_rect(hwnd);
 
             let segoe_ui_var = w!("Segoe UI Variable Display");
             let segoe_ui = w!("Segoe UI");
@@ -57,8 +59,10 @@ impl WindowHandler for AboutState {
             let lbl = |text, font| builder(0).label(true).text(text).font(font).build();
             let btn = |text, id| builder(id).button().text_w(text).font(f_icon).build();
             
-            let hicon = LoadImageW(GetModuleHandleW(std::ptr::null()), 1 as *const u16, IMAGE_ICON, 96, 96, LR_DEFAULTCOLOR);
-            let h_icon_static = builder(0).icon_display().size(96, 96).build();
+            const ICON_SIZE: i32 = 80;
+            let side = crate::ui::theme::scale(ICON_SIZE);
+            let hicon = LoadImageW(GetModuleHandleW(std::ptr::null()), 1 as *const u16, IMAGE_ICON, side, side, LR_DEFAULTCOLOR);
+            let h_icon_static = builder(0).icon_display().size(ICON_SIZE, ICON_SIZE).build();
             SendMessageW(h_icon_static, STM_SETICON, hicon as WPARAM, 0);
 
             let h_title = lbl("CompactRS", f_title);
@@ -79,19 +83,19 @@ impl WindowHandler for AboutState {
 
             LayoutNode::col(20, 0)
                 .align_items(AlignItems::Stretch)
-                .justify_content(JustifyContent::Center) // Memusatkan SELURUH konten vertikal di tengah jendela
                 .with_child(LayoutNode::row(0, 0)
                     .justify_content(JustifyContent::Center)
-                    .with_child(LayoutNode::fixed(h_icon_static, 96).cross_policy(Fixed(96)))
+                    .with_policy(Fixed(ICON_SIZE))
+                    .with(h_icon_static, Fixed(ICON_SIZE))
                 )
-                .spacer(15)
-                .with(h_title, Fixed(35))
+                .spacer(10)
+                .with(h_title, Fixed(40))
                 .with(h_ver, Fixed(20))
-                .spacer(15)
-                .with(h_desc, Fixed(100)) 
+                .spacer(10)
+                .with(h_desc, Flex(1.0))
                 .spacer(10)
                 .with(h_creator, Fixed(40))
-                .spacer(25) // Menggantikan flex_spacer dengan gap statis 25px yang presisi
+                .spacer(15)
                 .with_child(LayoutNode::row(0, 30) // Gap presisi antar dua tombol
                     .justify_content(JustifyContent::Center)
                     .align_items(AlignItems::Center)

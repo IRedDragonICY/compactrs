@@ -1,6 +1,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use crate::ui::builder::ControlBuilder;
 use crate::ui::theme;
+use crate::ui::{placement, viewport};
 use crate::ui::framework::get_window_state;
 use crate::utils::to_wstring;
 use crate::w;
@@ -37,15 +38,11 @@ pub unsafe fn show_force_stop_dialog(parent: HWND, process_name: &str, is_dark: 
     };
     RegisterClassW(&wc);
 
-    let mut rect: RECT = std::mem::zeroed();
-    GetWindowRect(parent, &mut rect);
-    let p_width = rect.right - rect.left;
-    let p_height = rect.bottom - rect.top;
-    
-    let width = crate::ui::theme::scale(380); 
-    let height = crate::ui::theme::scale(180);
-    let x = rect.left + (p_width - width) / 2;
-    let y = rect.top + (p_height - height) / 2;
+    let style = WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU;
+    let outer = placement::outer_size(client_size(), style, GetDpiForWindow(parent),
+                                      placement::work_for_window(parent));
+    let rect = placement::centered(parent, outer);
+    let size = placement::size(rect);
 
     let mut state = DialogState {
         process_name: process_name.to_string(),
@@ -58,8 +55,8 @@ pub unsafe fn show_force_stop_dialog(parent: HWND, process_name: &str, is_dark: 
         0,
         cls.as_ptr(),
         title.as_ptr(),
-        WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU,
-        x, y, width, height,
+        style,
+        rect.left, rect.top, size.cx, size.cy,
         parent,
         std::ptr::null_mut(),
         instance,
@@ -75,7 +72,16 @@ pub unsafe fn show_force_stop_dialog(parent: HWND, process_name: &str, is_dark: 
     state.result
 }}
 
+fn client_size() -> SIZE {
+    super::base::scaled_size(380, 142) // 20 units below the buttons
+}
+
 unsafe extern "system" fn dialog_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT { unsafe {
+    if viewport::handle_message(hwnd, msg, wparam, lparam) { return 0; }
+    if placement::is_change(msg, wparam)
+        && placement::handle_change(hwnd, msg, wparam, lparam, Some(client_size())) {
+        return 0;
+    }
     let get_state = || get_window_state::<DialogState>(hwnd);
 
     if let Some(st) = get_state() {
@@ -89,6 +95,7 @@ unsafe extern "system" fn dialog_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
             let createstruct = &*(lparam as *const CREATESTRUCTW);
             let state_ptr = createstruct.lpCreateParams as *mut DialogState;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
+            viewport::layout_rect(hwnd, client_size());
             
             let instance = GetModuleHandleW(std::ptr::null_mut());
             
