@@ -656,12 +656,7 @@ impl AppState {
                      handlers::update_process_button_state(self);
                  },
                  UiMessage::WatcherTrigger(path, algo) => {
-                     if !self.batch_items.iter().any(|item| item.path == path) {
-                         let id = self.add_batch_item(path.clone());
-                         self.set_item_algorithm(id, algo);
-                         
-                         self.refresh_file_list();
-                         
+                     if let Some(index) = self.prepare_watcher_item(path, algo) {
                          let original_idx = if let Some(ctrls) = &self.controls {
                              let combo = crate::ui::wrappers::ComboBox::new(ctrls.action_panel.combo_hwnd());
                              let idx = combo.get_selected_index();
@@ -669,9 +664,7 @@ impl AppState {
                              idx
                          } else { 0 };
                          
-                         if let Some(row) = self.find_ui_row_by_id(id) {
-                             handlers::start_processing(self, hwnd, vec![row as usize]);
-                         }
+                         handlers::start_processing(self, hwnd, vec![index]);
                          
                          if let Some(ctrls) = &self.controls {
                              crate::ui::wrappers::ComboBox::new(ctrls.action_panel.combo_hwnd()).set_selected_index(original_idx);

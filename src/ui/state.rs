@@ -368,6 +368,16 @@ impl AppState {
         self.batch_items.binary_search_by_key(&id, |item| item.id).ok()
     }
 
+    pub(crate) unsafe fn prepare_watcher_item(&mut self, path: String, algo: WofAlgorithm) -> Option<usize> {
+        if self.batch_items.iter().any(|item| item.path == path) { return None; }
+        let id = self.add_batch_item(path);
+        self.set_item_algorithm(id, algo);
+        unsafe { self.refresh_file_list(); }
+
+        // A watcher targets the new batch item even when no row is visible for it.
+        self.batch_index_by_id(id)
+    }
+
     pub(crate) fn take_ipc_indices(&mut self) -> Vec<usize> {
         std::mem::take(&mut self.pending_ipc_ids).into_iter()
             .filter_map(|id| self.batch_index_by_id(id))
@@ -671,5 +681,29 @@ impl AppState {
             crate::ui::wrappers::Label::new(ctrls.search_panel.results_hwnd()).set_text_w(&msg);
         }
         self.restore_file_selection(selection);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watcher_targets_the_requested_item_when_sorted_or_filtered() {
+        let mut st = AppState::new();
+        st.add_batch_item("Z".into());
+        st.sort_column = 0;
+        let algo = WofAlgorithm::Lzx;
+        let sorted = unsafe { st.prepare_watcher_item("A".into(), algo) }.unwrap();
+        assert_eq!(st.filtered_items, [1, 0]);
+        assert_eq!(st.batch_items[sorted].path, "A");
+        assert_eq!(st.batch_items[sorted].algorithm, algo);
+
+        st.search_state.text = "Z".into();
+        let hidden = unsafe { st.prepare_watcher_item("B".into(), algo) }.unwrap();
+        assert_eq!(st.filtered_items, [0]);
+        assert_eq!(st.batch_items[hidden].path, "B");
+        assert!(unsafe { st.prepare_watcher_item("B".into(), algo) }.is_none());
+        assert_eq!(st.batch_items.len(), 3);
     }
 }
