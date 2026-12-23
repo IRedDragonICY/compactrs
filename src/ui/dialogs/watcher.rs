@@ -1,7 +1,7 @@
 #![allow(unsafe_op_in_unsafe_fn, non_snake_case)]
 
 use crate::ui::builder::ControlBuilder;
-use crate::ui::wrappers::ListView;
+use crate::ui::wrappers::{ListColumns, ListView};
 use crate::watcher_config::{WatcherTask, WatcherConfig};
 use crate::engine::wof::WofAlgorithm;
 use crate::engine::scanner::scan_path_metrics;
@@ -30,23 +30,18 @@ const IDC_BTN_REMOVE: u16 = 3003;
 const IDC_BTN_REFRESH: u16 = 3022;
 const IDC_BTN_CLOSE: u16 = 3021;
 
-struct ColumnDef {
-    id: i32,
-    title: &'static str,
-    width: i32,
-}
-
-const WATCHER_COLUMNS: [ColumnDef; 7] = [
-    ColumnDef { id: 0, title: "Path", width: 180 }, // Dynamic
-    ColumnDef { id: 1, title: "Size", width: 55 },
-    ColumnDef { id: 2, title: "On Disk", width: 55 },
-    ColumnDef { id: 3, title: "Schedule", width: 120 },
-    ColumnDef { id: 4, title: "Algorithm", width: 65 },
-    ColumnDef { id: 5, title: "Last Run", width: 115 },
-    ColumnDef { id: 6, title: "Action", width: 60 },
+const WATCHER_COLUMNS: &[(&str, i32)] = &[
+    ("Path", 180),
+    ("Size", 70),
+    ("On Disk", 70),
+    ("Schedule", 130),
+    ("Algorithm", 82),
+    ("Last Run", 115),
+    ("Action", 64),
 ];
 
 struct WatcherState {
+    columns: ListColumns,
     tasks: Arc<Mutex<Vec<WatcherTask>>>,
     tx: Sender<UiMessage>,
     is_dark: bool,
@@ -59,6 +54,7 @@ pub unsafe fn show_watcher_modal(
     is_dark: bool
 ) {
     let mut state = WatcherState {
+        columns: ListColumns::default(),
         tasks: tasks_arc,
         tx,
         is_dark,
@@ -112,10 +108,7 @@ impl WindowHandler for WatcherState {
             lv.set_extended_style(LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
             lv.fix_header_dark_mode(hwnd);
             
-            lv.clear_columns();
-            for col in WATCHER_COLUMNS.iter() {
-                lv.add_column(col.id, col.title, col.width);
-            }
+            self.columns = ListColumns::new(lv, WATCHER_COLUMNS);
             lv.apply_theme(self.is_dark);
             
             self.refresh_list(h_list);
@@ -139,10 +132,6 @@ impl WindowHandler for WatcherState {
         unsafe {
             match msg {
                 WM_NOTIFY => {
-                    if crate::ui::handlers::should_block_header_resize(lparam) {
-                         return Some(1);
-                    }
-                    
                     let nmhdr = lparam as *const NMHDR;
                     if (*nmhdr).code == NM_DBLCLK {
                         let nmitem = lparam as *const NMITEMACTIVATE;
@@ -227,6 +216,10 @@ impl WindowHandler for WatcherState {
                     
                     self.do_layout(hwnd, rect, h_list, h_btn_add, h_btn_remove, h_btn_refresh, h_btn_close);
                 },
+                crate::ui::wrappers::WM_REFRESH_COLUMNS => {
+                    let list = GetDlgItem(hwnd, IDC_LIST_WATCHERS as i32);
+                    self.columns.update(ListView::new(list));
+                },
                 WM_GETMINMAXINFO => {
                     let mmi = lparam as *mut MINMAXINFO;
                     self.on_min_max_info(hwnd, mmi);
@@ -259,16 +252,7 @@ impl WatcherState {
              )
              .apply_layout(rect);
 
-         let lv_rect = crate::utils::get_client_rect(h_list);
-         let list_w = lv_rect.right - lv_rect.left;
-         
-         let fixed_w: i32 = WATCHER_COLUMNS.iter().skip(1).map(|c| c.width).sum();
-         let path_w = list_w - fixed_w; 
-
-         if path_w > 100 {
-             let lv = ListView::new(h_list);
-             lv.set_column_width(0, path_w);
-         }
+         self.columns.update(ListView::new(h_list));
     }
 
     fn on_min_max_info(&mut self, _hwnd: HWND, mmi: *mut MINMAXINFO) {
@@ -364,5 +348,7 @@ impl WatcherState {
             
             lv.set_item_text(i as i32, 6, "▶ Run");
         }
+        drop(tasks);
+        self.columns.update(lv);
     }
 }

@@ -397,14 +397,7 @@ pub unsafe fn on_open_watcher_manager(st: &mut AppState, hwnd: HWND) {
 
 // --- Notification Handlers (ListView) ---
 
-pub unsafe fn should_block_header_resize(lparam: LPARAM) -> bool {
-    let nmhdr = &*(lparam as *const NMHDR);
-    let code = nmhdr.code;
-    code == HDN_BEGINTRACKW || code == HDN_BEGINTRACKA 
-    || code == HDN_DIVIDERDBLCLICKW || code == HDN_DIVIDERDBLCLICKA
-}
-
-pub unsafe fn on_list_click(st: &mut AppState, hwnd: HWND, row: i32, col: i32, code: u32) {
+pub unsafe fn on_list_click(st: &mut AppState, hwnd: HWND, row: i32, col: i32, code: u32, click_x: i32) {
     if row < 0 || (row as usize) >= st.filtered_items.len() {
         if let Some(ctrls) = &st.controls {
             ctrls.file_list.deselect_all();
@@ -459,125 +452,46 @@ pub unsafe fn on_list_click(st: &mut AppState, hwnd: HWND, row: i32, col: i32, c
               
               if let Some(ctrls) = &st.controls { ctrls.file_list.redraw_item(row); }
           }
-    } else if col == 10 && code == NM_CLICK { 
-            if let Some(ctrls) = &st.controls {
-                let rect = ctrls.file_list.get_subitem_rect(row, 10);
-                
-                let mut pt: POINT = unsafe { std::mem::zeroed() };
-                unsafe {
-                    GetCursorPos(&mut pt);
-                    ScreenToClient(ctrls.file_list.hwnd(), &mut pt);
-                }
-                
-                let width = rect.right - rect.left;
-                let rel_x = pt.x - rect.left;
-                
-                let split_x = 32; 
-                
-                if rel_x <= split_x {
-                    if let Some(item) = st.batch_items.get(item_idx) {
-                        let path = item.path.clone();
-                         {
-                             let mut tasks = st.watcher_tasks.lock().unwrap();
-                             if !tasks.iter().any(|t| t.get_path() == path) {
-                                 let new_id = tasks.iter().map(|t| t.id).max().unwrap_or(0) + 1;
-                                 let task = crate::watcher_config::WatcherTask::new(
-                                     new_id,
-                                     &path,
-                                     item.algorithm,
-                                     0b10000000,
-                                     12, 0 
-                                 );
-                                 tasks.push(task);
-                                 let _ = crate::watcher_config::WatcherConfig::save(&tasks);
-                                 
-                                 let w_info = to_wstring("Info");
-                                 let w_msg = to_wstring("Added to File Watcher schedule!");
-                                 MessageBoxW(hwnd, w_msg.as_ptr(), w_info.as_ptr(), MB_OK | MB_ICONINFORMATION);
-                             } else {
-                                 let w_info = to_wstring("Info");
-                                 let w_msg = to_wstring("This path is already in the File Watcher.");
-                                 MessageBoxW(hwnd, w_msg.as_ptr(), w_info.as_ptr(), MB_OK | MB_ICONINFORMATION);
-                             }
-                         }
-                    }
-                } else {
-                    let playback_width = width - split_x; 
-                    if playback_width <= 0 { return; } 
-                    
-                    let rel_playback_x = rel_x - split_x;
-                    
-                    let mut action_to_take = None; 
-                    
-                    let current_state_val = st.global_state.load(Ordering::Relaxed);
-                    let current_state = ProcessingState::from_u8(current_state_val);
-                    
-                    match current_state {
-                        ProcessingState::Idle | ProcessingState::Stopped => {
-                            if let Some(_) = st.batch_items.get(item_idx) {
-                                 action_to_take = Some((false, true, item_idx));
-                            }
-                        },
-                        ProcessingState::Running => {
-                            if rel_playback_x > (playback_width / 2) {
-                                 action_to_take = Some((true, false, item_idx));
-                            } else {
-                                 action_to_take = Some((false, false, item_idx));
-                            }
-                        },
-                        ProcessingState::Paused => {
-                            if rel_playback_x > (playback_width / 2) {
-                                 action_to_take = Some((true, false, item_idx));
-                            } else {
-                                 action_to_take = Some((false, true, item_idx));
-                            }
-                        },
-                    }
-                    
-                    if let Some((is_stop, is_start_resume, i_idx)) = action_to_take {
-                        if is_stop {
-                            on_stop_processing(st);
-                            if let Some(ctrls) = &st.controls {
-                                 ctrls.file_list.redraw_all();
-                            }
-                        } else if is_start_resume {
-                            let global = ProcessingState::from_u8(st.global_state.load(Ordering::Relaxed));
-                            if global == ProcessingState::Paused {
-                                 st.global_state.store(ProcessingState::Running as u8, Ordering::Relaxed);
-                                 if let Some(tb) = &st.taskbar { tb.set_state(TaskbarState::Normal); }
-                                 
-                                 for i in st.batch_items.iter_mut() {
-                                     i.status_override = None;
-                                 }
+    } else if col == 10 && code == NM_CLICK {
+        use crate::ui::components::file_list::{columns, row_actions, RowAction};
+        let Some(ctrls) = &st.controls else { return };
+        let Some(item) = st.batch_items.get(item_idx) else { return };
+        let rect = ctrls.file_list.get_subitem_rect(row, columns::START);
+        let state = ProcessingState::from_u8(st.global_state.load(Ordering::Relaxed));
+        let Some((action, _)) = row_actions(rect, state, &item.status)
+            .find(|(_, slot)| (slot.left..slot.right).contains(&click_x)) else { return };
 
-                                 if let Some(ctrls) = &st.controls {
-                                     ctrls.file_list.redraw_all();
-                                     Label::new(ctrls.status_bar.label_hwnd()).set_text("Resumed.");
-                                 }
-                            } else {
-                                 let indices = vec![i_idx];
-                                 start_processing(st, hwnd, indices);
-                                 if let Some(ctrls) = &st.controls {
-                                     ctrls.file_list.redraw_item(row);
-                                 }
-                            }
-                        } else {
-                             st.global_state.store(ProcessingState::Paused as u8, Ordering::Relaxed);
-                             if let Some(tb) = &st.taskbar { tb.set_state(TaskbarState::Paused); }
-                             
-                             for i in st.batch_items.iter_mut() {
-                                 if i.status == BatchStatus::Processing || i.status == BatchStatus::Pending {
-                                     i.status_override = Some("Paused".to_string());
-                                 }
-                             }
-                             if let Some(ctrls) = &st.controls {
-                                 ctrls.file_list.redraw_all();
-                                 Label::new(ctrls.status_bar.label_hwnd()).set_text("Paused.");
-                             }
-                        }
-                    }
-                } 
+        match action {
+            RowAction::Watch => {
+                let mut tasks = st.watcher_tasks.lock().unwrap();
+                let message = if tasks.iter().any(|t| t.get_path() == item.path) {
+                    "This path is already in the File Watcher."
+                } else {
+                    let id = tasks.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+                    tasks.push(crate::watcher_config::WatcherTask::new(
+                        id, &item.path, item.algorithm, 0b10000000, 12, 0,
+                    ));
+                    let _ = crate::watcher_config::WatcherConfig::save(&tasks);
+                    "Added to File Watcher schedule!"
+                };
+                drop(tasks);
+                MessageBoxW(hwnd, to_wstring(message).as_ptr(), crate::w!("Info").as_ptr(), MB_OK | MB_ICONINFORMATION);
             }
+            RowAction::Stop => on_stop_processing(st),
+            RowAction::Pause | RowAction::Resume => {
+                on_pause_clicked(st);
+                if let Some(ctrls) = &st.controls {
+                    let msg = if action == RowAction::Pause { "Paused." } else { "Resumed." };
+                    Label::new(ctrls.status_bar.label_hwnd()).set_text(msg);
+                }
+            }
+            RowAction::Start => {
+                start_processing(st, hwnd, vec![item_idx]);
+                if let Some(ctrls) = &st.controls {
+                    ctrls.file_list.redraw_item(row);
+                }
+            }
+        }
     }
 }
 

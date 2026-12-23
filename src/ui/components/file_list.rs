@@ -5,17 +5,16 @@
 //! this module.
 
 use crate::types::*;
+use crate::ui::theme::scale;
+use crate::ui::wrappers::{ListColumns, ListView};
 
 use super::base::Component;
-use crate::ui::state::BatchItem;
-use crate::utils::to_wstring;
+use crate::ui::state::{BatchItem, BatchStatus, ProcessingState};
 use crate::w;
-
-const DEFAULT_PATH_WIDTH: i32 = 250;
 
 /// Define columns: (Name, Width)
 const COLUMN_DEFS: &[(&str, i32)] = &[
-    ("Path", DEFAULT_PATH_WIDTH),
+    ("Path", 250),
     ("Current", 70),
     ("Algorithm", 70),
     ("Action", 70),
@@ -43,9 +42,50 @@ pub mod columns {
     pub const START: i32 = 10;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowAction {
+    Watch,
+    Start,
+    Pause,
+    Resume,
+    Stop,
+}
+
+impl RowAction {
+    fn icon(self) -> char {
+        match self {
+            Self::Watch => '👁',
+            Self::Start | Self::Resume => '▶',
+            Self::Pause => '⏸',
+            Self::Stop => '⏹',
+        }
+    }
+}
+
+// Drawing and hit testing must use the same slots, even after a column drag.
+pub(crate) fn row_actions(
+    cell: RECT,
+    state: ProcessingState,
+    status: &BatchStatus,
+) -> impl Iterator<Item = (RowAction, RECT)> {
+    use RowAction::*;
+    let actions: &[RowAction] = match (state, status) {
+        (ProcessingState::Idle | ProcessingState::Stopped, _) => &[Watch, Start],
+        (ProcessingState::Running, BatchStatus::Processing) => &[Watch, Pause, Stop],
+        (ProcessingState::Paused, BatchStatus::Processing | BatchStatus::Pending) => &[Watch, Resume, Stop],
+        _ => &[Watch],
+    };
+    let width = scale(32).min((cell.right - cell.left) / actions.len() as i32);
+    actions.iter().copied().enumerate().map(move |(i, action)| {
+        let left = cell.left + i as i32 * width;
+        (action, RECT { left, right: left + width, ..cell })
+    })
+}
+
 /// A high-level facade for the Win32 Virtual ListView control used to display batch items.
 pub struct FileListView {
     hwnd: HWND,
+    columns: ListColumns,
     /// Handle to the "empty state" label overlay shown when no items are present.
     hwnd_empty_label: HWND,
 }
@@ -100,10 +140,11 @@ impl FileListView {
             SendMessageW(hwnd_empty_label, WM_SETFONT, font as usize, 1);
         }
 
-        let file_list = Self { hwnd, hwnd_empty_label };
-
-        file_list.setup_columns();
-        file_list
+        Self {
+            hwnd,
+            hwnd_empty_label,
+            columns: ListColumns::new(ListView::new(hwnd), COLUMN_DEFS),
+        }
     }}
 
     #[inline]
@@ -111,34 +152,10 @@ impl FileListView {
         self.hwnd
     }
 
-    fn setup_columns(&self) {
-        for (i, (name, width)) in COLUMN_DEFS.iter().enumerate() {
-            let name_wide = to_wstring(name);
-            let mut fmt = LVCFMT_LEFT;
-            if i == columns::START as usize {
-                fmt = LVCFMT_LEFT;
-            }
-            let col = LVCOLUMNW {
-                mask: LVCF_WIDTH | LVCF_TEXT | LVCF_FMT,
-                fmt,
-                cx: *width,
-                pszText: name_wide.as_ptr() as *mut _,
-                ..Default::default()
-            };
-            unsafe {
-                SendMessageW(
-                    self.hwnd,
-                    LVM_INSERTCOLUMNW,
-                    i as usize,
-                    &col as *const _ as isize,
-                );
-            }
-        }
-    }
-
     pub fn set_item_count(&self, count: i32) {
         unsafe {
             SendMessageW(self.hwnd, LVM_SETITEMCOUNT, count as usize, LVSICF_NOINVALIDATEALL as isize);
+            self.update_columns();
             InvalidateRect(self.hwnd, std::ptr::null_mut(), 1);
             self.update_empty_state();
         }
@@ -286,37 +303,8 @@ impl FileListView {
     }
 
     pub fn update_columns(&self) {
-        unsafe {
-             let mut occupied_width = 0;
-             let col_count = COLUMN_DEFS.len();
-             
-             for i in 1..col_count {
-                 let w = SendMessageW(self.hwnd, LVM_GETCOLUMNWIDTH, i, 0) as i32;
-                 if w > 0 {
-                     occupied_width += w;
-                 }
-             }
-
-             let mut client_rect: RECT = std::mem::zeroed();
-             GetClientRect(self.hwnd, &mut client_rect);
-             let list_inner_width = client_rect.right - client_rect.left;
-
-             let margin = 0;
-             let mut new_path_width = list_inner_width - occupied_width - margin;
-
-             if new_path_width < 100 {
-                 new_path_width = 100;
-             }
-             
-             SendMessageW(
-                 self.hwnd,
-                 LVM_SETCOLUMNWIDTH,
-                 0, 
-                 new_path_width as isize,
-             );
-
-             self.update_empty_label_position();
-        }
+        self.columns.update(ListView::new(self.hwnd));
+        self.update_empty_label_position();
     }
 
     fn update_empty_label_position(&self) {
@@ -453,6 +441,14 @@ fn tier_to_color(tier: RatioTier, is_dark: bool) -> COLORREF {
 }
 
 #[repr(C)]
+struct NMHEADER {
+    hdr: NMHDR,
+    item: i32,
+    button: i32,
+    change: *mut HDITEMW,
+}
+
+#[repr(C)]
 struct HDITEMW {
     mask: u32,
     cxy: i32,
@@ -473,7 +469,8 @@ pub unsafe fn handle_listview_customdraw(
     lparam: LPARAM, 
     is_dark: bool,
     items: &[BatchItem],
-    filtered_items: &[usize]
+    filtered_items: &[usize],
+    state: ProcessingState,
 ) -> Option<LRESULT> {
     unsafe {
         let nmlvcd = &mut *(lparam as *mut NMLVCUSTOMDRAW);
@@ -485,6 +482,28 @@ pub unsafe fn handle_listview_customdraw(
 
         if draw_stage == CDDS_ITEMPREPAINT {
             return Some(CDRF_NOTIFYSUBITEMDRAW as LRESULT);
+        }
+
+        // Let the list paint the row background and selection before drawing icons.
+        const CDRF_NOTIFYPOSTPAINT: u32 = 0x10;
+        const CDDS_ITEMPOSTPAINT: u32 = CDDS_ITEM | 2;
+        if nmlvcd.i_sub_item == columns::START {
+            if draw_stage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM) {
+                return Some(CDRF_NOTIFYPOSTPAINT as LRESULT);
+            }
+            if draw_stage == (CDDS_ITEMPOSTPAINT | CDDS_SUBITEM) {
+                let draw = &nmlvcd.nmcd;
+                let index = *filtered_items.get(draw.dwItemSpec)?;
+                let item = items.get(index)?;
+                SetBkMode(draw.hdc, TRANSPARENT as i32);
+                for (action, mut rect) in row_actions(draw.rc, state, &item.status) {
+                    let mut buf = [0; 2];
+                    let icon = action.icon().encode_utf16(&mut buf);
+                    DrawTextW(draw.hdc, icon.as_ptr(), icon.len() as i32, &mut rect,
+                              DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                }
+                return Some(CDRF_DODEFAULT as LRESULT);
+            }
         }
 
         if (draw_stage & (CDDS_ITEMPREPAINT | CDDS_SUBITEM)) == (CDDS_ITEMPREPAINT | CDDS_SUBITEM) {
@@ -539,11 +558,30 @@ unsafe extern "system" fn listview_subclass_proc(
     }
 
     if umsg == WM_NOTIFY {
-            let nmhdr = &*(lparam as *const NMHDR);
+        let nmhdr = &*(lparam as *const NMHDR);
+        ListColumns::on_header_notify(main_hwnd, nmhdr.code);
 
-            if nmhdr.code == HDN_BEGINTRACKW || nmhdr.code == HDN_DIVIDERDBLCLICKW {
-                return 1;
+        const HDN_ITEMCHANGINGW: u32 = HDN_FIRST - 20;
+        const HDN_ITEMCHANGINGA: u32 = HDN_FIRST;
+        const HDI_WIDTH: u32 = 1;
+        if matches!(nmhdr.code, HDN_ITEMCHANGINGW | HDN_ITEMCHANGINGA |
+                    HDN_DIVIDERDBLCLICKW | HDN_DIVIDERDBLCLICKA) {
+            let header = &*(lparam as *const NMHEADER);
+            if header.item == columns::START {
+                // Native autosizing cannot measure the custom-drawn icons.
+                if matches!(nmhdr.code, HDN_DIVIDERDBLCLICKW | HDN_DIVIDERDBLCLICKA) {
+                    let width = COLUMN_DEFS[columns::START as usize].1;
+                    ListView::new(hwnd).set_column_width(columns::START, scale(width));
+                    return 1;
+                }
+                if let Some(change) = header.change.as_mut() {
+                    if change.mask & HDI_WIDTH != 0 {
+                        // Reserve three usable slots even while only two are visible.
+                        change.cxy = change.cxy.max(3 * scale(24));
+                    }
+                }
             }
+        }
 
         if nmhdr.code == NM_CUSTOMDRAW {
             let header_hwnd = SendMessageW(hwnd, 0x101F, 0, 0) as HWND; 
@@ -578,3 +616,30 @@ unsafe extern "system" fn listview_subclass_proc(
 
     DefSubclassProc(hwnd, umsg, wparam, lparam)
 }}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_actions_stay_with_their_icons_after_resizing() {
+        use RowAction::*;
+        let cell = RECT { left: 40, top: 0, right: 40 + scale(160), bottom: 20 };
+        let actions = |state, status| {
+            row_actions(cell, state, &status).map(|(action, _)| action).collect::<Vec<_>>()
+        };
+        assert_eq!(actions(ProcessingState::Idle, BatchStatus::Pending), [Watch, Start]);
+        assert_eq!(actions(ProcessingState::Paused, BatchStatus::Processing), [Watch, Resume, Stop]);
+        assert_eq!(actions(ProcessingState::Running, BatchStatus::Complete), [Watch]);
+
+        for width in [scale(72), scale(110), scale(160)] {
+            let cell = RECT { right: cell.left + width, ..cell };
+            let slots: Vec<_> = row_actions(cell, ProcessingState::Running, &BatchStatus::Processing).collect();
+            let slot_width = scale(32).min(width / 3);
+            assert_eq!(slots[1].0, Pause);
+            assert_eq!(slots[2].0, Stop);
+            assert_eq!(slots[2].1.left, cell.left + 2 * slot_width);
+            assert_eq!(slots[2].1.right, cell.left + 3 * slot_width);
+        }
+    }
+}

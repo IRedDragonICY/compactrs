@@ -1,5 +1,7 @@
 #![allow(dead_code)]
+use std::cell::Cell;
 use crate::types::*;
+use crate::ui::theme::{scale, ui_scale};
 use crate::utils::to_wstring;
 
 
@@ -125,6 +127,73 @@ pub fn get_window_text(hwnd: HWND) -> String {
     }
 
 }
+pub(crate) const WM_REFRESH_COLUMNS: u32 = 0x8000 + 12;
+
+/// Resizable columns with a leading Path column that fills unused space until dragged.
+#[derive(Default)]
+pub(crate) struct ListColumns {
+    widths: Vec<Cell<f32>>,
+    last_scale: Cell<f32>,
+    auto_path: Cell<Option<i32>>,
+}
+
+impl ListColumns {
+    pub(crate) unsafe fn on_header_notify(parent: HWND, code: u32) {
+        const HDN_ENDTRACKW: u32 = HDN_FIRST - 27;
+        const HDN_ENDTRACKA: u32 = HDN_FIRST - 7;
+        if matches!(code, HDN_ENDTRACKW | HDN_ENDTRACKA | HDN_DIVIDERDBLCLICKW | HDN_DIVIDERDBLCLICKA) {
+            // The list commits the final width after the header notification returns.
+            unsafe { PostMessageW(parent, WM_REFRESH_COLUMNS, 0, 0); }
+        }
+    }
+
+    pub fn new(list: ListView, columns: &[(&str, i32)]) -> Self {
+        for (i, &(title, width)) in columns.iter().enumerate() {
+            list.add_column(i as i32, title, scale(width));
+        }
+        Self {
+            widths: columns.iter().map(|&(_, w)| Cell::new(w as f32)).collect(),
+            last_scale: Cell::new(ui_scale()),
+            auto_path: Cell::new(Some(scale(columns[0].1))),
+        }
+    }
+
+    pub fn update(&self, list: ListView) {
+        let current = ui_scale();
+        let previous = self.last_scale.replace(current);
+        let mut occupied = 0;
+        for (i, logical) in self.widths.iter().enumerate() {
+            let actual = list.column_width(i);
+            if i == 0 && self.auto_path.get() == Some(actual) {
+                continue;
+            }
+            if i == 0 {
+                self.auto_path.set(None);
+            }
+
+            // Remember a drag in logical units. Don't accumulate pixel rounding on scale changes.
+            if actual != (logical.get() * previous).round() as i32 {
+                logical.set(actual as f32 / previous);
+            }
+            let width = (logical.get() * current).round() as i32;
+            if width != actual {
+                list.set_column_width(i as i32, width);
+            }
+            occupied += width;
+        }
+        // Removing the horizontal scrollbar can also free enough room to
+        // remove the vertical one. Recheck the resulting client width once.
+        for _ in 0..2 {
+            let Some(last) = self.auto_path.get() else { break };
+            let client = crate::utils::get_client_rect(list.hwnd);
+            let width = (client.right - client.left - occupied).max(scale(100));
+            if width == last { break; }
+            self.auto_path.set(Some(width));
+            list.set_column_width(0, width);
+        }
+    }
+}
+
 /// Safe wrapper for ListView controls
 #[derive(Clone, Copy)]
 pub struct ListView { hwnd: HWND }
@@ -153,6 +222,10 @@ impl ListView {
         unsafe { SendMessageW(self.hwnd, LVM_INSERTCOLUMNW, index as usize, &col as *const _ as isize); }
     }
     
+    pub fn column_width(&self, index: usize) -> i32 {
+        unsafe { SendMessageW(self.hwnd, LVM_GETCOLUMNWIDTH, index, 0) as i32 }
+    }
+
     /// Set column width. Use width = -2 for LVSCW_AUTOSIZE_USEHEADER (fill remaining space)
     pub fn set_column_width(&self, index: i32, width: i32) {
         const LVM_SETCOLUMNWIDTH: u32 = 0x101E;
@@ -233,11 +306,12 @@ unsafe extern "system" fn header_subclass_proc(
     wparam: WPARAM,
     lparam: LPARAM,
     _uidsubclass: usize,
-    _dwrefdata: usize,
+    dwrefdata: usize,
 ) -> LRESULT {
     unsafe {
         if umsg == WM_NOTIFY {
             let nmhdr = &*(lparam as *const NMHDR);
+            ListColumns::on_header_notify(dwrefdata as HWND, nmhdr.code);
             
             if nmhdr.code == NM_CUSTOMDRAW {
                 let h_header = SendMessageW(hwnd, LVM_GETHEADER, 0, 0) as HWND;
